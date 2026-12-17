@@ -157,7 +157,11 @@ class YouTubeMusicLyricsProvider implements LyricsProvider {
     if (track.source != TrackSource.ytMusic) {
       return parser.document(LyricsGranularity.none);
     }
-    final next = await client.next(track.id, cancelToken: cancelToken);
+    final next = await client.next(
+      track.id,
+      anonymous: true,
+      cancelToken: cancelToken,
+    );
     final tabs = fields(next, 'tabRenderer').map(object);
     final browseId = tabs
         .map((tab) => string(field(tab, 'browseId')))
@@ -211,7 +215,11 @@ class YouTubeMusicLyricsProvider implements LyricsProvider {
     if (cancelToken?.isCancelled == true) {
       return parser.document(LyricsGranularity.none);
     }
-    final web = await client.browse(browseId, cancelToken: cancelToken);
+    final web = await client.browse(
+      browseId,
+      anonymous: true,
+      cancelToken: cancelToken,
+    );
     final shelf = object(field(web, 'musicDescriptionShelfRenderer'));
     return parser.plain(textOf(shelf['description']) ?? '');
   }

@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:meusic/app.dart';
 import 'package:meusic/core/theme/artwork_palette.dart';
 import 'package:meusic/core/utils/result.dart';
+import 'package:meusic/data/auth/google_auth_service.dart';
 import 'package:meusic/data/db/meusic_database.dart';
 import 'package:meusic/data/lyrics/lyrics_repository.dart';
 import 'package:meusic/data/models/catalog_models.dart';
@@ -42,14 +46,10 @@ final _track = Track(
 );
 
 class _QuietSettings extends SettingsController {
-  _QuietSettings({this.reducedMotion = true, this.clientId = ''});
+  _QuietSettings({this.reducedMotion = true});
   final bool reducedMotion;
-  final String clientId;
   @override
-  MeusicSettings build() => MeusicSettings(
-    reducedMotion: reducedMotion,
-    googleServerClientId: clientId,
-  );
+  MeusicSettings build() => MeusicSettings(reducedMotion: reducedMotion);
   @override
   void update(MeusicSettings Function(MeusicSettings) change) =>
       state = change(state);
@@ -128,36 +128,89 @@ void _phone(WidgetTester tester) {
   SharedPreferences.setMockInitialValues({});
 }
 
+class _FakeAuthDio implements HttpClientAdapter {
+  final requests = <RequestOptions>[];
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    return ResponseBody.fromString(
+      jsonEncode({
+        'actions': [
+          {
+            'openPopupAction': {
+              'popup': {
+                'multiPageMenuRenderer': {
+                  'header': {
+                    'activeAccountHeaderRenderer': {
+                      'accountName': {
+                        'runs': [
+                          {'text': googleProfile.displayName},
+                        ],
+                      },
+                      'email': {
+                        'runs': [
+                          {'text': googleProfile.email},
+                        ],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      }),
+      200,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 void main() {
   Future<ProviderContainer> accountScreen(
     WidgetTester tester,
     String path,
     FakeGoogleAuthGateway gateway, {
-    String clientId = '',
     String? failDetail,
   }) async {
     _phone(tester);
+    final dio = Dio()..httpClientAdapter = _FakeAuthDio();
+    addTearDown(() => dio.close(force: true));
     final container = ProviderContainer.test(
       overrides: [
-        settingsProvider.overrideWith(() => _QuietSettings(clientId: clientId)),
+        settingsProvider.overrideWith(_QuietSettings.new),
+        httpProvider.overrideWithValue(dio),
         googleAuthGatewayProvider.overrideWithValue(gateway),
         youtubeAccountPlaylistsProvider.overrideWith((ref, token) async {
           if (!ref.watch(googleAuthProvider).isSignedIn) return BrowsePage();
           return BrowsePage(
             shelves: [
               CatalogShelf(
-                title: 'YouTube Playlists',
+                title: 'YouTube Music Playlists',
                 items: [
                   if (token == null)
                     const CatalogItem(
-                      id: 'PL_fixture',
+                      id: 'VLPL_fixture',
+                      browseId: 'VLPL_fixture',
+                      playlistId: 'PL_fixture',
                       kind: CatalogItemKind.playlist,
                       title: 'YouTube Test Mix',
                       subtitle: '1 tracks',
                     )
                   else
                     const CatalogItem(
-                      id: 'PL_more',
+                      id: 'VLPL_more',
+                      browseId: 'VLPL_more',
+                      playlistId: 'PL_more',
                       kind: CatalogItemKind.playlist,
                       title: 'Second Page Mix',
                       subtitle: '2 tracks',
@@ -175,7 +228,7 @@ void main() {
             }
             throw const AuthRequiredFailure();
           })
-        else if (path != '/playlist/youtube/LL')
+        else if (path != '/playlist/youtube/VLLM')
           youtubeAccountPlaylistProvider.overrideWith(
             (ref, query) async =>
                 PlaylistDetail(id: query.id, title: 'Private Playlist Detail'),
@@ -209,14 +262,14 @@ void main() {
     return container;
   }
 
-  testWidgets('signed-out Library opens a playlist link without Google auth', (
+  testWidgets('signed-out Library opens a playlist link without YouTube auth', (
     tester,
   ) async {
     final gateway = FakeGoogleAuthGateway();
     await accountScreen(tester, '/library', gateway);
-    expect(find.text('Sign in with Google'), findsOneWidget);
+    expect(find.text('Sign in to YouTube Music'), findsOneWidget);
     expect(find.text('Open by Link'), findsOneWidget);
-    expect(find.text('YouTube Playlists'), findsNothing);
+    expect(find.text('YouTube Music Playlists'), findsNothing);
     await tester.tap(find.text('Open by Link'));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -240,42 +293,30 @@ void main() {
     );
     expect(detail.kind, CollectionKind.remote);
     expect(detail.id, 'PL_fixture');
-    expect(gateway.signInClientId, isNull);
+    expect(gateway.loginRequests, isEmpty);
   });
 
   testWidgets(
-    'Library setup saves the Web Client ID and immediately signs in',
+    'Library signs in directly with one tap via YouTube Music WebView',
     (tester) async {
       final gateway = FakeGoogleAuthGateway();
-      final container = await accountScreen(tester, '/library', gateway);
+      await accountScreen(tester, '/library', gateway);
       await tester.tap(find.text('Sign In'));
       await tester.pumpAndSettle();
-      expect(find.text('Google Web Client ID'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), ' $googleClientId ');
-      await tester.tap(find.text('Save'));
-      await tester.pumpAndSettle();
-      expect(gateway.signInClientId, googleClientId);
-      expect(
-        container.read(settingsProvider).googleServerClientId,
-        googleClientId,
-      );
+      expect(gateway.loginRequests.single.mode, WebSessionMode.signIn);
       expect(find.text(googleProfile.displayName!), findsOneWidget);
+      expect(find.text('Switch Channel'), findsOneWidget);
     },
   );
 
   testWidgets(
     'signed-in Library paginates, refreshes and opens an account playlist',
     (tester) async {
-      final gateway = FakeGoogleAuthGateway(silent: googleSession);
-      await accountScreen(
-        tester,
-        '/library',
-        gateway,
-        clientId: googleClientId,
-      );
+      final gateway = FakeGoogleAuthGateway(stored: youtubeStoredSession);
+      await accountScreen(tester, '/library', gateway);
       expect(find.text(googleProfile.displayName!), findsOneWidget);
       expect(find.text(googleProfile.email), findsOneWidget);
-      expect(find.text('Liked Videos & Music'), findsOneWidget);
+      expect(find.text('Liked Music'), findsOneWidget);
       expect(find.text('YouTube Test Mix'), findsOneWidget);
       expect(find.text('1 tracks'), findsOneWidget);
       await tester.tap(find.text('Load More'));
@@ -298,49 +339,34 @@ void main() {
   );
 
   testWidgets(
-    'Settings shares Web Client ID setup, clear and confirmed sign-out',
+    'Settings offers one-tap YouTube sign-in, Switch Channel and confirmed sign-out',
     (tester) async {
       final gateway = FakeGoogleAuthGateway();
-      final container = await accountScreen(tester, '/settings', gateway);
+      await accountScreen(tester, '/settings', gateway);
       expect(find.text('Account'), findsOneWidget);
-      expect(find.text('Sign in with Google'), findsOneWidget);
-      await tester.tap(find.text('Google Web Client ID'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('com.meusic.app'), findsOneWidget);
-      expect(find.textContaining('Enable YouTube Data API v3'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), 'invalid');
-      await tester.tap(find.text('Save'));
-      await tester.pumpAndSettle();
-      expect(find.text('Enter a Google Web OAuth Client ID.'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), googleClientId);
-      await tester.tap(find.text('Save'));
-      await tester.pumpAndSettle();
-      expect(
-        container.read(settingsProvider).googleServerClientId,
-        googleClientId,
-      );
+      expect(find.text('Sign in to YouTube Music'), findsOneWidget);
+      expect(find.text('Google Web Client ID'), findsNothing);
 
-      await tester.tap(find.text('Sign in with Google'));
+      await tester.tap(find.text('Sign in to YouTube Music'));
       await tester.pumpAndSettle();
       expect(find.text(googleProfile.displayName!), findsOneWidget);
       expect(find.text(googleProfile.email), findsOneWidget);
-      expect(find.text('Refresh YouTube Playlists'), findsOneWidget);
-      await tester.tap(find.text('Google Web Client ID'));
+      expect(find.text('Switch Channel'), findsOneWidget);
+      expect(find.text('Refresh YouTube Library'), findsOneWidget);
+
+      await tester.tap(find.text('Switch Channel'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Clear'));
-      await tester.pumpAndSettle();
-      expect(
-        container.read(settingsProvider).googleServerClientId,
-        MeusicSettings.defaultGoogleServerClientId,
-      );
+      expect(gateway.loginRequests.last.mode, WebSessionMode.switchChannel);
+      expect(gateway.loginRequests.last.initialCookie, youtubeCookie);
+      expect(find.textContaining('Brand channel'), findsOneWidget);
 
       await tester.tap(find.text('Sign Out'));
       await tester.pumpAndSettle();
-      expect(find.text('Sign out of Google?'), findsOneWidget);
+      expect(find.text('Sign out of YouTube Music?'), findsOneWidget);
       await tester.tap(find.widgetWithText(FilledButton, 'Sign Out'));
       await tester.pumpAndSettle();
-      expect(find.text('Sign in with Google'), findsOneWidget);
-      expect(gateway.signOutCalls, 1);
+      expect(find.text('Sign in to YouTube Music'), findsOneWidget);
+      expect(gateway.clearCalls, 1);
     },
   );
 
@@ -349,11 +375,11 @@ void main() {
     (tester) async {
       await accountScreen(
         tester,
-        '/playlist/youtube/LL',
+        '/playlist/youtube/VLLM',
         FakeGoogleAuthGateway(),
       );
-      expect(find.text('Liked Videos & Music'), findsOneWidget);
-      expect(find.text('Sign in with Google'), findsOneWidget);
+      expect(find.text('Liked Music'), findsOneWidget);
+      expect(find.text('Sign in to YouTube Music'), findsOneWidget);
       expect(find.text('Retry'), findsOneWidget);
     },
   );
@@ -361,16 +387,15 @@ void main() {
   testWidgets('account playlist 401 offers re-sign-in and retry', (
     tester,
   ) async {
-    const message = 'Google session expired. Please sign in again.';
+    const message = 'Your YouTube Music session expired. Please sign in again.';
     await accountScreen(
       tester,
-      '/playlist/youtube/LL',
-      FakeGoogleAuthGateway(silent: googleSession),
-      clientId: googleClientId,
+      '/playlist/youtube/VLLM',
+      FakeGoogleAuthGateway(stored: youtubeStoredSession),
       failDetail: message,
     );
     expect(find.text(message), findsOneWidget);
-    expect(find.text('Sign in with Google'), findsOneWidget);
+    expect(find.text('Sign in to YouTube Music'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
   });
 
@@ -938,6 +963,138 @@ void main() {
       expect(find.text('Second page shelf'), findsNothing);
       expect(find.text('Quick Shortcuts'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Home resets category chips, continuations, and stale shelves on auth change',
+    (tester) async {
+      _phone(tester);
+      tester.view.physicalSize = const Size(360, 840);
+      final dio = Dio()..httpClientAdapter = _FakeAuthDio();
+      addTearDown(() => dio.close(force: true));
+      final gateway = FakeGoogleAuthGateway(stored: youtubeStoredSession);
+      final container = ProviderContainer.test(
+        overrides: [
+          settingsProvider.overrideWith(_QuietSettings.new),
+          httpProvider.overrideWithValue(dio),
+          googleAuthGatewayProvider.overrideWithValue(gateway),
+          queueStateProvider.overrideWith((ref) => Stream.value(QueueState())),
+          playbackErrorsProvider.overrideWith((ref) => const Stream.empty()),
+          onRepeatTracksProvider.overrideWith((ref) async => const []),
+          rediscoverTracksProvider.overrideWith((ref) async => const []),
+          homeProvider.overrideWith((ref, token) async {
+            final scope = ref.watch(
+              googleAuthProvider.select((auth) => auth.scopeKey),
+            );
+            if (scope == 'anonymous') {
+              return BrowsePage(
+                shelves: [
+                  CatalogShelf(
+                    title: 'Signed-out Shelf',
+                    items: [
+                      const CatalogItem(
+                        id: 'anon-1',
+                        kind: CatalogItemKind.artist,
+                        title: 'Anon Artist',
+                      ),
+                    ],
+                  ),
+                ],
+              );
+            }
+            if (token == 'pageA2') {
+              return BrowsePage(
+                shelves: [
+                  CatalogShelf(
+                    title: 'Account A Page 2',
+                    items: [
+                      const CatalogItem(
+                        id: 'a-2',
+                        kind: CatalogItemKind.artist,
+                        title: 'Second Artist A',
+                      ),
+                    ],
+                  ),
+                ],
+              );
+            }
+            return BrowsePage(
+              chips: const [
+                CatalogChip(title: 'Chill', browseId: 'FE_chill'),
+              ],
+              shelves: [
+                CatalogShelf(
+                  title: 'Account A Shelf',
+                  items: [
+                    const CatalogItem(
+                      id: 'a-1',
+                      kind: CatalogItemKind.artist,
+                      title: 'Artist A',
+                    ),
+                  ],
+                ),
+              ],
+              continuationToken: 'pageA2',
+            );
+          }),
+          browseProvider.overrideWith((ref, req) async {
+            ref.watch(googleAuthProvider.select((auth) => auth.scopeKey));
+            return BrowsePage(
+              shelves: [
+                CatalogShelf(
+                  title: 'Chill Filtered Shelf',
+                  items: [
+                    const CatalogItem(
+                      id: 'chill-1',
+                      kind: CatalogItemKind.artist,
+                      title: 'Chill Artist',
+                    ),
+                  ],
+                ),
+              ],
+            );
+          }),
+        ],
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: HomeScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Account A Shelf'), findsOneWidget);
+      await tester.tap(find.text('Load More'));
+      await tester.pumpAndSettle();
+      final verticalScroll = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
+      await tester.scrollUntilVisible(
+        find.text('Account A Page 2'),
+        200,
+        scrollable: verticalScroll,
+      );
+      expect(find.text('Account A Page 2'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.widgetWithText(FilterChip, 'Chill'),
+        -200,
+        scrollable: verticalScroll,
+      );
+      await tester.tap(find.widgetWithText(FilterChip, 'Chill'));
+      await tester.pumpAndSettle();
+      expect(find.text('Chill Filtered Shelf'), findsOneWidget);
+
+      await container.read(googleAuthProvider.notifier).signOut();
+      await tester.pumpAndSettle();
+      expect(find.text('Signed-out Shelf'), findsOneWidget);
+      expect(find.text('Account A Shelf'), findsNothing);
+      expect(find.text('Account A Page 2'), findsNothing);
+      expect(find.text('Chill Filtered Shelf'), findsNothing);
+      expect(find.widgetWithText(FilterChip, 'Chill'), findsNothing);
     },
   );
 

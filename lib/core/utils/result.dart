@@ -41,12 +41,8 @@ final class PermissionFailure extends MeusicFailure {
 
 final class AuthRequiredFailure extends MeusicFailure {
   const AuthRequiredFailure([
-    super.message = 'Sign in with Google to continue.',
+    super.message = 'Sign in to YouTube Music to continue.',
   ]);
-}
-
-final class GoogleSignInConfigFailure extends MeusicFailure {
-  const GoogleSignInConfigFailure(super.message);
 }
 
 sealed class Result<T> {

@@ -108,45 +108,46 @@ class SettingsScreen extends ConsumerWidget {
           if (profile == null)
             ListTile(
               leading: const Icon(Icons.login_rounded),
-              title: Text(signingIn ? 'Signing in…' : 'Sign in with Google'),
+              title: Text(
+                signingIn ? 'Signing in…' : 'Sign in to YouTube Music',
+              ),
               subtitle: auth.error == null ? null : Text(auth.error!),
               onTap: signingIn ? null : () => signInWithGoogle(context, ref),
             )
           else ...[
             ListTile(
               leading: GoogleAccountAvatar(profile),
-              title: Text(profile.displayName ?? 'Google Account'),
-              subtitle: Text(profile.email),
+              title: Text(profile.displayName ?? 'YouTube Music'),
+              subtitle: switch ([
+                if (profile.email.isNotEmpty) profile.email,
+                if (auth.isBrandAccount) 'Brand channel',
+              ]) {
+                [] => null,
+                final parts => Text(parts.join(' • ')),
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.switch_account_outlined),
+              title: const Text('Switch Channel'),
+              onTap: signingIn ? null : () => switchYouTubeChannel(context, ref),
             ),
             ListTile(
               leading: const Icon(Icons.refresh),
-              title: const Text('Refresh YouTube Playlists'),
+              title: const Text('Refresh YouTube Library'),
               onTap: () => reportAction(context, () async {
                 ref.invalidate(youtubeAccountPlaylistsProvider);
                 await fetchCatalog(ref, youtubeAccountPlaylistsProvider(null));
                 if (context.mounted) {
-                  notice(context, 'YouTube playlists refreshed.');
+                  notice(context, 'YouTube Music library refreshed.');
                 }
               }),
             ),
-          ],
-          ListTile(
-            leading: const Icon(Icons.key),
-            title: const Text('Google Web Client ID'),
-            subtitle: Text(
-              settings.googleServerClientId.trim().isEmpty
-                  ? 'Not configured'
-                  : 'Configured',
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: signingIn ? null : () => editGoogleClientId(context, ref),
-          ),
-          if (profile != null)
             ListTile(
               leading: const Icon(Icons.logout_rounded),
               title: const Text('Sign Out'),
-              onTap: () => confirmGoogleSignOut(context, ref),
+              onTap: signingIn ? null : () => confirmGoogleSignOut(context, ref),
             ),
+          ],
         ]),
         _Group('Appearance', [
           _Choice(

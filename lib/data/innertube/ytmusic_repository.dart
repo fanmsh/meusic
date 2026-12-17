@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 
 import '../../core/constants/innertube_clients.dart';
 import '../../core/utils/result.dart';
+import '../auth/google_auth_service.dart';
 import '../models/catalog_models.dart';
 import 'innertube_client.dart' as api;
 import 'innertube_parser.dart';
@@ -21,6 +22,11 @@ MeusicFailure requestFailure(Object error) {
   }
   if (error is DioException) {
     final status = error.response?.statusCode;
+    if (status == 401) {
+      return const AuthRequiredFailure(
+        'Your YouTube Music session expired. Please sign in again.',
+      );
+    }
     if (status == 429) {
       final retry = error.response?.headers.value('retry-after');
       final seconds = int.tryParse(retry ?? '');
@@ -62,17 +68,18 @@ class YtMusicRepository {
     Object key,
     Future<T> Function() load,
   ) async {
-    final existing = _cache.remove(key);
+    final scopedKey = (client.sessionScopeKey, key);
+    final existing = _cache.remove(scopedKey);
     if (existing != null &&
         _now().difference(existing.timestamp) < const Duration(minutes: 5) &&
         existing.value is T) {
-      _cache[key] = existing;
+      _cache[scopedKey] = existing;
       return Result.success(existing.value as T);
     }
     try {
       final value = await load();
-      _cache.remove(key);
-      _cache[key] = (value: value, timestamp: _now());
+      _cache.remove(scopedKey);
+      _cache[scopedKey] = (value: value, timestamp: _now());
       while (_cache.length > 60) {
         _cache.remove(_cache.keys.first);
       }
@@ -81,6 +88,39 @@ class YtMusicRepository {
       return Result.failure(requestFailure(error));
     }
   }
+
+  void clearCache() => _cache.clear();
+
+  static Object _unwrapKey(Object key) =>
+      key is (String, Object) ? key.$2 : key;
+
+  Future<Result<GoogleAccountProfile?>> accountProfile({
+    YouTubeSession? sessionOverride,
+  }) async {
+    final active = sessionOverride;
+    try {
+      final response = await client.accountMenu(sessionOverride: active);
+      return Result.success(
+        parser.accountProfile(
+          response,
+          fallbackId: active?.dataSyncId ?? active?.pageId,
+          isBrandAccount: active?.pageId != null,
+        ),
+      );
+    } on Exception catch (error) {
+      return Result.failure(requestFailure(error));
+    }
+  }
+
+  Future<Result<BrowsePage>> libraryPlaylists({String? continuation}) => _page(
+    ('libraryPlaylists', continuation),
+    () async => parser.libraryPlaylists(
+      await client.browse(
+        MusicBrowseIds.likedPlaylists,
+        continuation: continuation,
+      ),
+    ),
+  );
 
   Future<Result<BrowsePage>> browse(
     String id, {
@@ -92,21 +132,21 @@ class YtMusicRepository {
       await client.browse(id, params: params, continuation: continuation),
     ),
   );
-  void invalidateHome() => _cache.removeWhere(
-    (key, _) =>
-        key is (String, String, String?, String?) &&
-        key.$1 == 'browse' &&
-        key.$2 == MusicBrowseIds.home,
-  );
+  void invalidateHome() => _cache.removeWhere((key, _) {
+    final inner = _unwrapKey(key);
+    return inner is (String, String, String?, String?) &&
+        inner.$1 == 'browse' &&
+        inner.$2 == MusicBrowseIds.home;
+  });
 
-  void invalidateExplore() => _cache.removeWhere(
-    (key, _) =>
-        key == 'moods' ||
-        (key is (String, String, String?, String?) &&
-            key.$1 == 'browse' &&
-            (key.$2 == MusicBrowseIds.newReleases ||
-                key.$2 == MusicBrowseIds.charts)),
-  );
+  void invalidateExplore() => _cache.removeWhere((key, _) {
+    final inner = _unwrapKey(key);
+    return inner == 'moods' ||
+        (inner is (String, String, String?, String?) &&
+            inner.$1 == 'browse' &&
+            (inner.$2 == MusicBrowseIds.newReleases ||
+                inner.$2 == MusicBrowseIds.charts));
+  });
 
   Future<Result<BrowsePage>> home({String? continuation}) =>
       browse(MusicBrowseIds.home, continuation: continuation);
@@ -146,17 +186,23 @@ class YtMusicRepository {
     'album',
     id,
   ), () async => parser.album(await client.browse(id), id));
-  Future<Result<PlaylistDetail>> playlist(String id, {String? continuation}) =>
-      _page(
-        ('playlist', id, continuation),
-        () async => parser.playlist(
-          await client.browse(
-            id.startsWith('VL') || id.startsWith('FE') ? id : 'VL$id',
-            continuation: continuation,
-          ),
-          id,
+  Future<Result<PlaylistDetail>> playlist(String id, {String? continuation}) {
+    final effectiveId = (id == 'LL' || id == 'LM')
+        ? MusicBrowseIds.likedMusic
+        : id;
+    return _page(
+      ('playlist', effectiveId, continuation),
+      () async => parser.playlist(
+        await client.browse(
+          effectiveId.startsWith('VL') || effectiveId.startsWith('FE')
+              ? effectiveId
+              : 'VL$effectiveId',
+          continuation: continuation,
         ),
-      );
+        effectiveId,
+      ),
+    );
+  }
   Future<Result<BrowsePage>> radio(
     String videoId, {
     String? playlistId,

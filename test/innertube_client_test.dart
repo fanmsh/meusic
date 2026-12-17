@@ -53,7 +53,12 @@ void main() {
       client.suggestions('fixture'),
     ]);
     expect(bootstrapCalls, 1);
-    expect(requests.first.headers['X-Goog-Visitor-Id'], 'CgtAAAAAAAAAAAA%3D');
+    final browseReq = requests.where((r) => r.uri.path.endsWith('/browse')).single;
+    final suggestReq =
+        requests.where((r) => r.uri.path.endsWith('/get_search_suggestions')).single;
+    expect(browseReq.headers['X-Goog-Visitor-Id'], 'CgtAAAAAAAAAAAA%3D');
+    expect(suggestReq.headers.containsKey('X-Goog-Visitor-Id'), isFalse);
+    expect(suggestReq.headers.containsKey('Cookie'), isFalse);
     expect(prefs.getString('innertube.visitorData'), 'live-token');
     await client.search(
       'fixture',

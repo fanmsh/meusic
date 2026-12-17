@@ -8,6 +8,7 @@ import '../../../core/constants/meusic_assets.dart';
 import '../../../core/theme/meusic_theme.dart';
 import '../../../data/models/catalog_models.dart';
 import '../../../data/models/playlist_models.dart';
+import '../../../providers/auth_providers.dart';
 import '../../../providers/catalog_providers.dart';
 import '../../../providers/core_providers.dart';
 import '../../../providers/library_providers.dart';
@@ -88,6 +89,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   final _pages = Continuations<CatalogShelf>();
   CatalogChip? _selectedChip;
+  BrowsePage? _staleHome;
 
   FutureProvider<BrowsePage> _feed([String? token]) => switch (_selectedChip) {
     final chip? => browseProvider((
@@ -114,6 +116,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   late final _scroll = ScrollController()..addListener(_nearEnd);
   void _nearEnd() {
+    final current = ref.read(_feed());
+    if (current.isLoading ||
+        current.isRefreshing ||
+        (_staleHome != null && identical(current.value, _staleHome))) {
+      return;
+    }
     if (!_pages.failed &&
         nearEnd(_scroll) &&
         (_selectedChip != null ||
@@ -123,20 +131,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 .every(
                   (pref) => pref.sectionId != 'catalog' || pref.visible,
                 ))) {
-      _more(ref.read(_feed()).value?.continuationToken);
+      _more(current.value?.continuationToken);
     }
   }
 
-  void _more(String? initial) => _pages.load(
-    initial,
-    (token) async {
-      final page = await fetchCatalog(ref, _feed(token));
-      return (page.shelves, page.continuationToken);
-    },
-    () {
-      if (mounted) setState(() {});
-    },
-  );
+  void _more(String? initial) {
+    final startScope = ref.read(googleAuthProvider).scopeKey;
+    _pages.load(
+      initial,
+      (token) async {
+        final page = await fetchCatalog(ref, _feed(token));
+        if (ref.read(googleAuthProvider).scopeKey != startScope) {
+          return (const <CatalogShelf>[], null);
+        }
+        return (page.shelves, page.continuationToken);
+      },
+      () {
+        if (mounted) setState(() {});
+      },
+    );
+  }
 
   Future<void> _refresh() async {
     setState(_pages.reset);
@@ -177,6 +191,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final room = ref.watch(roomStateProvider).value;
+    ref.listen<String>(googleAuthProvider.select((auth) => auth.scopeKey), (
+      old,
+      next,
+    ) {
+      if (old != null && old != next) {
+        setState(() {
+          _staleHome = ref.read(homeProvider(null)).value;
+          _selectedChip = null;
+          _pages.reset();
+        });
+      }
+    });
     ref.listen(settingsProvider.select((s) => s.hideCategoryChips), (
       _,
       hidden,
@@ -193,13 +219,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final unfiltered = ref.watch(homeProvider(null));
     final filtering = _selectedChip != null;
     final home = filtering ? ref.watch(_feed()) : unfiltered;
-    final chips = unfiltered.value?.chips ?? const [];
+    if (_staleHome != null && !identical(home.value, _staleHome)) {
+      _staleHome = null;
+    }
+    final stale = _staleHome != null && identical(home.value, _staleHome);
+    final homePage = stale ? null : home.value;
+    final unfilteredPage =
+        _staleHome != null && identical(unfiltered.value, _staleHome)
+        ? null
+        : unfiltered.value;
+    final chips = unfilteredPage?.chips ?? const [];
     final speedDialVisible =
         !filtering &&
         prefs.any((pref) => pref.sectionId == 'speed_dial' && pref.visible);
     final repeat = ref.watch(onRepeatTracksProvider).value ?? [];
     final rediscover = ref.watch(rediscoverTracksProvider).value ?? [];
-    final shelves = [...?home.value?.shelves, ..._pages.items];
+    final shelves = [...?homePage?.shelves, ..._pages.items];
     final speedDial = <CatalogItem>[
       if (speedDialVisible)
         ...{
@@ -352,7 +387,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               CatalogCarousel(trackShelf('Rediscover', rediscover)),
             ],
             'catalog' => [
-              if (home.hasError && home.value == null) ...[
+              if (home.hasError && homePage == null) ...[
                 MediaCard(
                   title: 'Meusic',
                   subtitle: 'Me & U & Music',
@@ -364,15 +399,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   'YouTube Music is unavailable. Your library is still here.',
                   retry: _refresh,
                 ),
-              ] else if (home.isLoading && home.value == null)
+              ] else if (home.isLoading && homePage == null)
                 const ShimmerPlaceholders.shelf()
               else ...[
                 for (final shelf in catalogShelves()) CatalogCarousel(shelf),
                 if (shelves.isEmpty)
                   const ScreenMessage('No recommendations yet.'),
                 _pages.footer(
-                  home.value?.continuationToken,
-                  () => _more(home.value?.continuationToken),
+                  homePage?.continuationToken,
+                  () => _more(homePage?.continuationToken),
                 ),
               ],
             ],

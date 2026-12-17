@@ -15,7 +15,7 @@ dependencies:
   flutter_riverpod: ^3.5.0
   go_router: ^18.2.0
   dio: ^5.11.1
-  google_sign_in: ^7.2.0
+  crypto: ^3.0.7
   just_audio: ^0.10.6
   audio_service: ^0.18.19
   audio_session: ^0.2.4

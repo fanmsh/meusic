@@ -110,7 +110,6 @@ void main() {
       settings = MeusicSettings(
         themeMode: AppThemeMode.oled,
         speedDialEnabled: true,
-        googleServerClientId: 'original-client-id',
         roomRelayUrl: 'wss://relay.example/ws?token=relay-secret',
       );
 
@@ -119,7 +118,9 @@ void main() {
       final raw = await file.readAsString();
       for (final secret in [
         'googleServerClientId',
-        'original-client-id',
+        'SAPISID',
+        'SAPISIDHASH',
+        'meusic_auth_encrypted',
         'relay-secret',
         'test-access-token',
         'googlevideo.com',
@@ -132,7 +133,7 @@ void main() {
 
       final restored = await open('restored.db');
       addTearDown(restored.close);
-      settings = MeusicSettings(googleServerClientId: 'destination-client-id');
+      settings = MeusicSettings();
       final target = forDatabase(restored);
       expect(await target.restoreBackup(file), 5);
       expect(await target.restoreBackup(file), 5);
@@ -149,7 +150,6 @@ void main() {
       expect(await restored.getDownloads(), isEmpty);
       expect(settings.themeMode, AppThemeMode.oled);
       expect(settings.speedDialEnabled, isTrue);
-      expect(settings.googleServerClientId, 'destination-client-id');
     },
   );
 

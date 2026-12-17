@@ -34,6 +34,9 @@ class MainActivity : AudioServiceFragmentActivity() {
         if (!flutterEngine.plugins.has(LocalAudioPlugin::class.java)) {
             flutterEngine.plugins.add(LocalAudioPlugin())
         }
+        if (!flutterEngine.plugins.has(YtMusicAuthPlugin::class.java)) {
+            flutterEngine.plugins.add(YtMusicAuthPlugin())
+        }
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {

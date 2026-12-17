@@ -1,3 +1,4 @@
+import '../auth/google_auth_service.dart';
 import '../models/catalog_models.dart';
 import '../models/track.dart';
 import 'json_read.dart';
@@ -546,6 +547,33 @@ class InnerTubeParser {
       description: textOf(header['description']),
       tracks: tracks,
       continuationToken: _token(sections),
+    );
+  }
+
+  GoogleAccountProfile? accountProfile(
+    JsonMap json, {
+    String? fallbackId,
+    bool isBrandAccount = false,
+  }) {
+    final header = _renderers(json, const {'activeAccountHeaderRenderer'})
+        .firstOrNull
+        ?.value;
+    if (header == null) return null;
+    final name = textOf(header['accountName'])?.trim();
+    if (name == null || name.isEmpty) return null;
+    final email =
+        textOf(header['email'])?.trim() ??
+        textOf(header['channelHandle'])?.trim() ??
+        '';
+    final resolvedId = (fallbackId != null && fallbackId.trim().isNotEmpty)
+        ? fallbackId.trim()
+        : (email.isNotEmpty ? email : name);
+    return GoogleAccountProfile(
+      id: resolvedId,
+      email: email,
+      displayName: name,
+      photoUrl: _art(header['accountPhoto']),
+      isBrandAccount: isBrandAccount,
     );
   }
 

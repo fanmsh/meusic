@@ -24,7 +24,6 @@ class MeusicSettings {
     this.loudnessNormalization = false,
     this.playbackSpeed = 1.0,
     this.roomRelayUrl = defaultRoomRelayUrl,
-    this.googleServerClientId = defaultGoogleServerClientId,
     this.hapticsEnabled = true,
     this.keepScreenOn = false,
     this.hidePlayerHandle = false,
@@ -55,10 +54,6 @@ class MeusicSettings {
   final double playbackSpeed;
   final String roomRelayUrl;
   static const defaultRoomRelayUrl = 'wss://sync.limusic.app/ws';
-  static const defaultGoogleServerClientId = String.fromEnvironment(
-    'GOOGLE_SERVER_CLIENT_ID',
-  );
-  final String googleServerClientId;
 
   factory MeusicSettings.fromJson(JsonMap json) {
     T option<T extends Enum>(String key, List<T> values, T fallback) =>
@@ -71,7 +66,6 @@ class MeusicSettings {
     final speed = json['playbackSpeed'];
     final url = json['roomRelayUrl'];
     final uri = url is String ? Uri.tryParse(url) : null;
-    final clientId = json['googleServerClientId'];
     return MeusicSettings(
       wifiQuality: option(
         'wifiQuality',
@@ -118,9 +112,6 @@ class MeusicSettings {
               uri.host.isNotEmpty
           ? url as String
           : defaultRoomRelayUrl,
-      googleServerClientId: clientId is String && clientId.trim().isNotEmpty
-          ? clientId.trim()
-          : defaultGoogleServerClientId,
       homeSections: switch (json['homeSections']) {
         final List<Object?> items =>
           items
@@ -157,7 +148,6 @@ class MeusicSettings {
     'lastAutoBackupMs': lastAutoBackupMs,
     'playbackSpeed': playbackSpeed,
     'roomRelayUrl': roomRelayUrl,
-    'googleServerClientId': googleServerClientId,
     'homeSections': homeSections.map((section) => section.toJson()).toList(),
   };
 
@@ -181,7 +171,6 @@ class MeusicSettings {
     Object? lastAutoBackupMs = _unchanged,
     double? playbackSpeed,
     String? roomRelayUrl,
-    String? googleServerClientId,
     Iterable<HomeSectionPref>? homeSections,
   }) => MeusicSettings(
     wifiQuality: wifiQuality ?? this.wifiQuality,
@@ -206,7 +195,6 @@ class MeusicSettings {
         : lastAutoBackupMs as int?,
     playbackSpeed: playbackSpeed ?? this.playbackSpeed,
     roomRelayUrl: roomRelayUrl ?? this.roomRelayUrl,
-    googleServerClientId: googleServerClientId ?? this.googleServerClientId,
     homeSections: homeSections ?? this.homeSections,
   );
 }

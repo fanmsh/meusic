@@ -1,51 +1,98 @@
-import 'package:meusic/core/utils/result.dart';
 import 'package:meusic/data/auth/google_auth_service.dart';
 
-const googleClientId = '12345-fixture.apps.googleusercontent.com';
+const youtubeCookie = 'SID=fixture_sid; SAPISID=fixture_sapisid';
+
 const googleProfile = GoogleAccountProfile(
-  id: 'google-user',
+  id: 'CgtFeGFtcGxl||1042',
   email: 'listener@example.com',
   displayName: 'Test Listener',
+  photoUrl: 'https://example.com/avatar.jpg',
 );
-const googleSession = (profile: googleProfile, hasYoutubeScope: true);
+
+const googleBrandProfile = GoogleAccountProfile(
+  id: '10999888777',
+  email: '@brandchannel',
+  displayName: 'Brand Channel',
+  photoUrl: 'https://example.com/brand.jpg',
+  isBrandAccount: true,
+);
+
+const youtubeCapturedSession = YouTubeSession(
+  cookie: youtubeCookie,
+  dataSyncId: 'CgtFeGFtcGxl||1042',
+  authUser: '0',
+  visitorData: 'CgtVisitorFixture',
+  clientVersion: '1.20260707.12.00',
+);
+
+const youtubeBrandCapturedSession = YouTubeSession(
+  cookie: youtubeCookie,
+  pageId: '10999888777',
+  dataSyncId: '10999888777',
+  authUser: '0',
+  visitorData: 'CgtVisitorFixture',
+  clientVersion: '1.20260707.12.00',
+);
+
+const youtubeStoredSession = YouTubeSession(
+  cookie: youtubeCookie,
+  dataSyncId: 'CgtFeGFtcGxl||1042',
+  authUser: '0',
+  visitorData: 'CgtVisitorFixture',
+  clientVersion: '1.20260707.12.00',
+  profile: googleProfile,
+);
 
 class FakeGoogleAuthGateway implements GoogleAuthGateway {
-  FakeGoogleAuthGateway({this.silent, this.interactive = googleSession});
+  FakeGoogleAuthGateway({
+    this.stored,
+    this.loginResult = youtubeCapturedSession,
+    this.switchResult = youtubeBrandCapturedSession,
+    this.loadDelay,
+    this.clearError,
+  });
 
-  final GoogleAuthSession? silent, interactive;
-  GoogleAuthSession? _current;
-  String? silentClientId, signInClientId;
-  final tokenRequests = <bool>[];
-  int signOutCalls = 0;
+  YouTubeSession? stored;
+  final YouTubeSession? loginResult;
+  final YouTubeSession? switchResult;
+  final Future<void>? loadDelay;
+  final Object? clearError;
+
+  int loadCalls = 0;
+  int clearCalls = 0;
+  final savedSessions = <YouTubeSession>[];
+  final loginRequests = <({WebSessionMode mode, String? initialCookie})>[];
 
   @override
-  Future<GoogleAuthSession?> attemptSilentSignIn({
-    required String serverClientId,
+  Future<YouTubeSession?> loadStoredSession() async {
+    loadCalls++;
+    if (loadDelay != null) await loadDelay;
+    return stored;
+  }
+
+  @override
+  Future<void> saveSession(YouTubeSession session) async {
+    savedSessions.add(session);
+    stored = session;
+  }
+
+  @override
+  Future<void> clearSession() async {
+    clearCalls++;
+    if (clearError != null) throw clearError!;
+    stored = null;
+  }
+
+  @override
+  Future<YouTubeSession?> openWebLogin({
+    required WebSessionMode mode,
+    String? initialCookie,
+    bool isDark = false,
   }) async {
-    silentClientId = serverClientId;
-    return _current = silent;
-  }
-
-  @override
-  Future<GoogleAuthSession?> signIn({required String serverClientId}) async {
-    if (serverClientId.trim().isEmpty) {
-      throw const GoogleSignInConfigFailure(
-        'Configure a Google Web Client ID.',
-      );
-    }
-    signInClientId = serverClientId;
-    return _current = interactive;
-  }
-
-  @override
-  Future<String?> getAccessToken({bool interactive = false}) async {
-    tokenRequests.add(interactive);
-    return _current?.hasYoutubeScope == true ? 'fixture-token' : null;
-  }
-
-  @override
-  Future<void> signOut() async {
-    signOutCalls++;
-    _current = null;
+    loginRequests.add((mode: mode, initialCookie: initialCookie));
+    return switch (mode) {
+      WebSessionMode.signIn => loginResult,
+      WebSessionMode.switchChannel => switchResult,
+    };
   }
 }

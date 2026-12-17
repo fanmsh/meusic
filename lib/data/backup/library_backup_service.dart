@@ -189,10 +189,7 @@ class LibraryBackupService {
     );
     await (await database()).restoreLibraryBackup(data);
     onRestore?.call();
-    await updateSettings(
-      (current) =>
-          settings.copyWith(googleServerClientId: current.googleServerClientId),
-    );
+    await updateSettings((_) => settings);
     return data.favorites.length +
         playlists.length +
         playlists.fold<int>(0, (count, item) => count + item.entries.length) +

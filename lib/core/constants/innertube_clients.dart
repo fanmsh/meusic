@@ -25,33 +25,47 @@ class InnerTubeClient {
   Map<String, String> apiHeaders({
     String language = 'en-US',
     String? visitorData,
-  }) => {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-    'Accept-Language': language,
-    'User-Agent': userAgent,
-    'Origin': origin,
-    'X-Origin': origin,
-    'Referer': '$origin/',
-    'X-Goog-Api-Format-Version': '1',
-    'X-YouTube-Client-Name': '$id',
-    'X-YouTube-Client-Version': version,
-    'X-Goog-Visitor-Id': ?visitorData,
-  };
+    String? clientVersionOverride,
+  }) {
+    final effectiveVersion =
+        clientVersionOverride != null && clientVersionOverride.trim().isNotEmpty
+        ? clientVersionOverride.trim()
+        : version;
+    return {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'Accept-Language': language,
+      'User-Agent': userAgent,
+      'Origin': origin,
+      'X-Origin': origin,
+      'Referer': '$origin/',
+      'X-Goog-Api-Format-Version': '1',
+      'X-YouTube-Client-Name': '$id',
+      'X-YouTube-Client-Version': effectiveVersion,
+      'X-Goog-Visitor-Id': ?visitorData,
+    };
+  }
 
   Map<String, Object> contextClient({
     String hl = 'en',
     String? gl,
     String? visitorData,
-  }) => {
-    ...device,
-    'clientName': name,
-    'clientVersion': version,
-    'hl': hl,
-    'gl': ?gl,
-    'visitorData': ?visitorData,
-    if (includeUserAgentInContext) 'userAgent': userAgent,
-  };
+    String? clientVersionOverride,
+  }) {
+    final effectiveVersion =
+        clientVersionOverride != null && clientVersionOverride.trim().isNotEmpty
+        ? clientVersionOverride.trim()
+        : version;
+    return {
+      ...device,
+      'clientName': name,
+      'clientVersion': effectiveVersion,
+      'hl': hl,
+      'gl': ?gl,
+      'visitorData': ?visitorData,
+      if (includeUserAgentInContext) 'userAgent': userAgent,
+    };
+  }
 }
 
 abstract final class InnerTubeClients {

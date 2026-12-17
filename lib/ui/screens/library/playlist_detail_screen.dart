@@ -515,8 +515,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
         if (_isYouTube) {
           final auth = ref.watch(googleAuthProvider);
           ref.listen(googleAuthProvider, (old, next) {
-            if (old?.profile?.id != next.profile?.id ||
-                old?.status != next.status) {
+            if (old?.scopeKey != next.scopeKey || old?.status != next.status) {
               _resetPages();
             }
           });
@@ -532,8 +531,8 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
         retry = _refresh;
         title =
             playlist?.title ??
-            (_isYouTube && widget.id == 'LL'
-                ? 'Liked Videos & Music'
+            (_isYouTube && (widget.id == 'VLLM' || widget.id == 'LL')
+                ? 'Liked Music'
                 : 'Playlist');
         cover = playlist?.artworkUrl;
         description = playlist?.description;

@@ -2,13 +2,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/constants/innertube_clients.dart';
 import '../../../core/constants/meusic_assets.dart';
 import '../../../core/utils/result.dart';
 import '../../../data/auth/google_auth_service.dart';
 import '../../../data/models/catalog_models.dart';
 import '../../../data/models/playlist_models.dart';
 import '../../../data/models/track.dart';
-import '../../../data/youtube/youtube_data_api.dart';
+import '../../../data/youtube/youtube_links.dart';
 import '../../../providers/auth_providers.dart';
 import '../../../providers/library_providers.dart';
 import '../../../providers/room_providers.dart';
@@ -77,12 +78,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   Widget build(BuildContext context) {
     final auth = ref.watch(googleAuthProvider);
     ref.listen(googleAuthProvider, (old, next) {
-      if (old?.profile?.id != next.profile?.id || old?.status != next.status) {
+      if (old?.scopeKey != next.scopeKey || old?.status != next.status) {
         _pages.reset();
       }
     });
     final profile = auth.isSignedIn ? auth.profile : null;
-    final signingIn = auth.status == GoogleAuthStatus.signingIn;
+    final busy = auth.status == GoogleAuthStatus.signingIn;
     final first = youtubeAccountPlaylistsProvider(null);
     if (profile != null) {
       ref.listen(first, (_, next) {
@@ -119,10 +120,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               children: [
                 if (profile == null) ...[
                   Text(
-                    'Sign in with Google',
+                    'Sign in to YouTube Music',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
-                  const Text('Access your YouTube & YouTube Music playlists'),
+                  const Text(
+                    'Access your YouTube Music playlists, liked music & personalized Home',
+                  ),
                   if (auth.error case final error?)
                     Text(
                       error,
@@ -134,12 +137,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: GoogleAccountAvatar(profile),
-                    title: Text(profile.displayName ?? 'Google Account'),
-                    subtitle: Text(profile.email),
+                    title: Text(profile.displayName ?? 'YouTube Music'),
+                    subtitle: switch ([
+                      if (profile.email.isNotEmpty) profile.email,
+                      if (auth.isBrandAccount) 'Brand channel',
+                    ]) {
+                      [] => null,
+                      final parts => Text(parts.join(' • ')),
+                    },
                     trailing: IconButton(
                       tooltip: 'Refresh YouTube playlists',
                       icon: const Icon(Icons.refresh),
-                      onPressed: _refresh,
+                      onPressed: busy ? null : _refresh,
                     ),
                   ),
                 Wrap(
@@ -147,18 +156,28 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   children: [
                     if (profile == null)
                       FilledButton.icon(
-                        onPressed: signingIn
+                        onPressed: busy
                             ? null
                             : () => signInWithGoogle(context, ref),
                         icon: const Icon(Icons.login_rounded),
-                        label: Text(signingIn ? 'Signing in…' : 'Sign In'),
+                        label: Text(busy ? 'Signing in…' : 'Sign In'),
                       )
-                    else
+                    else ...[
                       TextButton.icon(
-                        onPressed: () => confirmGoogleSignOut(context, ref),
+                        onPressed: busy
+                            ? null
+                            : () => switchYouTubeChannel(context, ref),
+                        icon: const Icon(Icons.switch_account_outlined),
+                        label: const Text('Switch Channel'),
+                      ),
+                      TextButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => confirmGoogleSignOut(context, ref),
                         icon: const Icon(Icons.logout_rounded),
                         label: const Text('Sign Out'),
                       ),
+                    ],
                     TextButton.icon(
                       onPressed: _openByLink,
                       icon: const Icon(Icons.link),
@@ -171,16 +190,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           ),
         ),
         if (youtube != null) ...[
-          const SectionHeader('YouTube Playlists'),
+          const SectionHeader('YouTube Music Playlists'),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const ArtworkImage(
               source: MeusicAssets.playlistFavoritesCover,
               size: 44,
             ),
-            title: const Text('Liked Videos & Music'),
+            title: const Text('Liked Music'),
             trailing: const Icon(Icons.chevron_right),
-            onTap: () => context.push('/playlist/youtube/LL'),
+            onTap: () =>
+                context.push('/playlist/youtube/${MusicBrowseIds.likedMusic}'),
           ),
           if (youtubeError is AuthRequiredFailure)
             GoogleSignInPrompt(youtubeError.message, retry: _refresh)
@@ -199,7 +219,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 ...?youtube.value?.shelves.expand((shelf) => shelf.items),
                 ..._pages.items,
               ])
-                item.id: item,
+                if (!const {'VLLM', 'LM', 'LL'}.contains(item.id)) item.id: item,
             }.values)
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -207,8 +227,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 title: Text(item.title),
                 subtitle: item.subtitle == null ? null : Text(item.subtitle!),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () =>
-                    context.push(detailPath('playlist/youtube', item.id)),
+                onTap: () => context.push(
+                  detailPath(
+                    'playlist/youtube',
+                    item.playlistId ?? item.browseId ?? item.id,
+                  ),
+                ),
               ),
             if (!youtube.isLoading)
               _pages.footer(initial, () => _more(initial)),

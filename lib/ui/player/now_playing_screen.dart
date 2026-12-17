@@ -10,6 +10,7 @@ import 'package:go_router/go_router.dart';
 import '../../audio/meusic_audio_handler.dart';
 import '../../core/theme/artwork_palette.dart';
 import '../../core/theme/meusic_theme.dart';
+import '../../core/utils/audio_effects.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/meusic_haptics.dart';
 import '../../core/utils/window_keep_awake.dart';
@@ -910,81 +911,242 @@ class _UtilityBar extends ConsumerWidget {
   }
 }
 
-class _PlaybackOptions extends ConsumerWidget {
+class _PlaybackOptions extends ConsumerStatefulWidget {
   const _PlaybackOptions();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_PlaybackOptions> createState() => _PlaybackOptionsState();
+}
+
+class _PlaybackOptionsState extends ConsumerState<_PlaybackOptions> {
+  int _sleepMinutes = 30;
+
+  static String _formatMinutes(int minutes) {
+    if (minutes < 60) return '${minutes}m';
+    final hours = minutes ~/ 60;
+    final rem = minutes % 60;
+    return rem == 0 ? '${hours}h' : '${hours}h ${rem}m';
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final timer = ref.watch(sleepTimerProvider).value;
     final handler = ref.watch(audioHandlerProvider).value;
-    final (speed, normalization) = ref.watch(
+    final (
+      speed,
+      pitch,
+      crossfade,
+      skipSilence,
+      normalization,
+      eqEnabled,
+      eqPreset,
+    ) = ref.watch(
       settingsProvider.select(
-        (s) => (s.playbackSpeed, s.loudnessNormalization),
+        (s) => (
+          s.playbackSpeed,
+          s.playbackPitch,
+          s.crossfadeSeconds,
+          s.skipSilence,
+          s.loudnessNormalization,
+          s.equalizerEnabled,
+          s.equalizerPreset,
+        ),
       ),
     );
     final settings = ref.read(settingsProvider.notifier);
     final label = switch (timer?.mode) {
       SleepTimerMode.duration =>
-        '${MeusicFormatters.duration(timer!.remaining!)} remaining',
-      SleepTimerMode.endOfTrack => 'End of track',
+        '${MeusicFormatters.duration(timer!.remaining!)} remaining (30s fade-out)',
+      SleepTimerMode.endOfTrack => 'End of track (fade-out)',
       _ => 'Off',
     };
-    return ListView(
-      shrinkWrap: true,
-      children: [
-        ListTile(
-          title: Text(
-            'Sleep Timer & Speed',
-            style: Theme.of(context).textTheme.titleLarge,
+    final eqLabel = eqEnabled ? EqualizerPreset.fromId(eqPreset).label : 'Off';
+    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.78;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxSheetHeight),
+      child: ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.only(bottom: 16),
+        children: [
+          ListTile(
+            title: Text(
+              'Playback Options',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            subtitle: Text('Sleep timer · $label'),
           ),
-          subtitle: Text('Sleep timer · $label'),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Wrap(
-            spacing: 7,
-            runSpacing: 4,
-            children: [
-              for (final minutes in [5, 15, 30, 45, 60])
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Wrap(
+              spacing: 7,
+              runSpacing: 4,
+              children: [
+                for (final minutes in const [5, 15, 30, 60, 120])
+                  ActionChip(
+                    label: Text(_formatMinutes(minutes)),
+                    onPressed: handler == null
+                        ? null
+                        : () {
+                            setState(() => _sleepMinutes = minutes);
+                            handler.setSleepTimer(Duration(minutes: minutes));
+                          },
+                  ),
                 ActionChip(
-                  label: Text('${minutes}m'),
+                  label: const Text('End of Track'),
+                  onPressed: handler?.sleepAtEndOfTrack,
+                ),
+                if (timer?.mode != null &&
+                    timer?.mode != SleepTimerMode.inactive)
+                  ActionChip(
+                    label: const Text('Cancel Timer'),
+                    onPressed: handler?.cancelSleepTimer,
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Custom timer: ${_formatMinutes(_sleepMinutes)}',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Decrease 5m',
+                  onPressed: _sleepMinutes <= 5
+                      ? null
+                      : () => setState(
+                          () => _sleepMinutes = (_sleepMinutes - 5).clamp(5, 720),
+                        ),
+                  icon: const Icon(Icons.remove_circle_outline_rounded),
+                ),
+                IconButton(
+                  tooltip: 'Increase 5m',
+                  onPressed: _sleepMinutes >= 720
+                      ? null
+                      : () => setState(
+                          () => _sleepMinutes = (_sleepMinutes + 5).clamp(5, 720),
+                        ),
+                  icon: const Icon(Icons.add_circle_outline_rounded),
+                ),
+                TextButton(
                   onPressed: handler == null
                       ? null
-                      : () => handler.setSleepTimer(Duration(minutes: minutes)),
+                      : () => handler.setSleepTimer(
+                          Duration(minutes: _sleepMinutes),
+                        ),
+                  child: Text('Start ${_formatMinutes(_sleepMinutes)}'),
                 ),
-              ActionChip(
-                label: const Text('End of Track'),
-                onPressed: handler?.sleepAtEndOfTrack,
-              ),
-              if (timer?.mode != null && timer?.mode != SleepTimerMode.inactive)
-                ActionChip(
-                  label: const Text('Cancel Timer'),
-                  onPressed: handler?.cancelSleepTimer,
-                ),
-            ],
+              ],
+            ),
           ),
-        ),
-        const Divider(),
-        ListTile(
-          title: const Text('Playback Speed'),
-          subtitle: Text('${speed.toStringAsFixed(2)}×'),
-        ),
-        Slider(
-          min: .5,
-          max: 2,
-          divisions: 6,
-          value: speed.clamp(.5, 2),
-          label: '${speed.toStringAsFixed(2)}×',
-          onChanged: (value) =>
-              settings.update((s) => s.copyWith(playbackSpeed: value)),
-        ),
-        SwitchListTile(
-          title: const Text('Loudness Normalization'),
-          value: normalization,
-          onChanged: (value) =>
-              settings.update((s) => s.copyWith(loudnessNormalization: value)),
-        ),
-      ],
+          Slider(
+            min: 5,
+            max: 720,
+            divisions: 143,
+            value: _sleepMinutes.toDouble().clamp(5, 720),
+            label: _formatMinutes(_sleepMinutes),
+            onChanged: (value) {
+              final snapped = ((value / 5).round() * 5).clamp(5, 720);
+              setState(() => _sleepMinutes = snapped);
+            },
+            onChangeEnd: handler == null
+                ? null
+                : (value) {
+                    final snapped = ((value / 5).round() * 5).clamp(5, 720);
+                    handler.setSleepTimer(Duration(minutes: snapped));
+                  },
+          ),
+          const Divider(),
+          ListTile(
+            title: const Text('Equalizer'),
+            subtitle: Text(eqLabel),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              final router = GoRouter.of(context);
+              Navigator.of(context).pop();
+              ref.read(playerExpandedProvider.notifier).setExpanded(false);
+              router.push('/settings/equalizer');
+            },
+          ),
+          ListTile(
+            title: const Text('Crossfade'),
+            subtitle: Text(crossfade == 0 ? 'Off' : '${crossfade}s'),
+          ),
+          Slider(
+            min: 0,
+            max: 12,
+            divisions: 12,
+            value: crossfade.toDouble().clamp(0, 12),
+            label: crossfade == 0 ? 'Off' : '${crossfade}s',
+            onChanged: (value) => settings.update(
+              (s) => s.copyWith(crossfadeSeconds: value.round().clamp(0, 12)),
+            ),
+          ),
+          ListTile(
+            title: const Text('Playback Speed'),
+            subtitle: Text('${speed.toStringAsFixed(2)}×'),
+            trailing: speed == 1.0
+                ? null
+                : TextButton(
+                    onPressed: () =>
+                        settings.update((s) => s.copyWith(playbackSpeed: 1.0)),
+                    child: const Text('Reset'),
+                  ),
+          ),
+          Slider(
+            min: .5,
+            max: 2,
+            divisions: 30,
+            value: speed.clamp(.5, 2),
+            label: '${speed.toStringAsFixed(2)}×',
+            onChanged: (value) => settings.update(
+              (s) => s.copyWith(
+                playbackSpeed: (value * 20).round() / 20,
+              ),
+            ),
+          ),
+          ListTile(
+            title: const Text('Playback Pitch'),
+            subtitle: Text('${pitch.toStringAsFixed(2)}×'),
+            trailing: pitch == 1.0
+                ? null
+                : TextButton(
+                    onPressed: () =>
+                        settings.update((s) => s.copyWith(playbackPitch: 1.0)),
+                    child: const Text('Reset'),
+                  ),
+          ),
+          Slider(
+            min: .5,
+            max: 2,
+            divisions: 30,
+            value: pitch.clamp(.5, 2),
+            label: '${pitch.toStringAsFixed(2)}×',
+            onChanged: (value) => settings.update(
+              (s) => s.copyWith(
+                playbackPitch: (value * 20).round() / 20,
+              ),
+            ),
+          ),
+          SwitchListTile(
+            title: const Text('Skip Silence'),
+            value: skipSilence,
+            onChanged: (value) =>
+                settings.update((s) => s.copyWith(skipSilence: value)),
+          ),
+          SwitchListTile(
+            title: const Text('Loudness Normalization'),
+            value: normalization,
+            onChanged: (value) =>
+                settings.update((s) => s.copyWith(loudnessNormalization: value)),
+          ),
+        ],
+      ),
     );
   }
 }

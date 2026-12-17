@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../audio/meusic_audio_handler.dart';
 import '../core/theme/artwork_palette.dart';
+import '../core/utils/audio_effects.dart';
 import '../data/models/queue_models.dart';
 import '../data/models/settings_models.dart';
 import '../data/models/track.dart';
@@ -84,6 +85,30 @@ final audioHandlerProvider = FutureProvider<MeusicAudioHandler>((ref) async {
     (_, speed) => apply(() => handler.setSpeed(speed)),
     fireImmediately: true,
   );
+  ref.listen(
+    settingsProvider.select((s) => s.playbackPitch),
+    (_, pitch) => apply(() => handler.setPitch(pitch)),
+    fireImmediately: true,
+  );
+  ref.listen(
+    settingsProvider.select((s) => s.skipSilence),
+    (_, enabled) => apply(() => handler.setSkipSilence(enabled)),
+    fireImmediately: true,
+  );
+  ref.listen(
+    settingsProvider.select((s) => s.crossfadeSeconds),
+    (_, seconds) => apply(() => handler.setCrossfadeSeconds(seconds)),
+    fireImmediately: true,
+  );
+  ref.listen(
+    settingsProvider.select(
+      (s) => (enabled: s.equalizerEnabled, gains: s.equalizerBandGainsDb),
+    ),
+    (_, eq) => apply(
+      () => handler.setEqualizer(enabled: eq.enabled, bandGainsDb: eq.gains),
+    ),
+    fireImmediately: true,
+  );
   return handler;
 });
 
@@ -154,6 +179,12 @@ final sleepTimerProvider = StreamProvider.autoDispose<SleepTimerState>((
 ) async* {
   yield* (await ref.watch(audioHandlerProvider.future)).sleepTimerStream;
 });
+final equalizerInfoProvider =
+    StreamProvider.autoDispose<EqualizerParametersInfo>((ref) async* {
+      final handler = await ref.watch(audioHandlerProvider.future);
+      yield await handler.readEqualizerInfo();
+      yield* handler.equalizerUpdates;
+    });
 final playbackErrorsProvider = StreamProvider.autoDispose<String>((ref) async* {
   yield* (await ref.watch(audioHandlerProvider.future)).errors;
 });

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
@@ -8,6 +9,7 @@ import 'package:meusic/audio/meusic_audio_handler.dart';
 import 'package:meusic/core/utils/result.dart';
 import 'package:meusic/data/db/meusic_database.dart';
 import 'package:meusic/data/innertube/ytmusic_repository.dart';
+import 'package:meusic/data/models/catalog_models.dart';
 import 'package:meusic/data/models/playlist_models.dart';
 import 'package:meusic/data/models/queue_models.dart';
 import 'package:meusic/data/models/settings_models.dart';
@@ -26,20 +28,29 @@ class _Clock extends Fake implements Stopwatch {
 class _Player extends Fake implements ja.AudioPlayer {
   final _errors = StreamController<ja.PlayerException>.broadcast(sync: true);
   final _states = StreamController<ja.PlayerState>.broadcast(sync: true);
+  final _positions = StreamController<Duration>.broadcast(sync: true);
   final loads = <(Uri, Duration?)>[];
+  final volumes = <double>[];
+  final speeds = <double>[];
+  final pitches = <double>[];
+  final skipSilences = <bool>[];
   bool failPause = false;
   int pauses = 0;
+  int stops = 0;
+  Duration? trackDuration = const Duration(minutes: 3);
 
   @override
   bool playing = false;
   @override
   Duration position = Duration.zero;
   @override
-  double get speed => 1;
+  double get speed => speeds.isEmpty ? 1 : speeds.last;
   @override
   Duration get bufferedPosition => position;
   @override
-  Duration? get duration => const Duration(minutes: 3);
+  Duration? get duration => trackDuration;
+  @override
+  int? androidAudioSessionId = 77;
   @override
   ja.ProcessingState processingState = ja.ProcessingState.idle;
   @override
@@ -53,7 +64,7 @@ class _Player extends Fake implements ja.AudioPlayer {
     int steps = 800,
     Duration minPeriod = const Duration(milliseconds: 200),
     Duration maxPeriod = const Duration(milliseconds: 200),
-  }) => const Stream.empty();
+  }) => _positions.stream;
 
   @override
   Future<Duration?> setAudioSource(
@@ -74,6 +85,11 @@ class _Player extends Fake implements ja.AudioPlayer {
     _states.add(ja.PlayerState(playing, state));
   }
 
+  void emitTick(Duration at) {
+    position = at;
+    _positions.add(at);
+  }
+
   void failAt(Duration at, ja.PlayerException error) {
     processingState = ja.ProcessingState.idle;
     position = at;
@@ -81,7 +97,10 @@ class _Player extends Fake implements ja.AudioPlayer {
   }
 
   @override
-  Future<void> play() async => playing = true;
+  Future<void> play() async {
+    playing = true;
+    processingState = ja.ProcessingState.ready;
+  }
 
   @override
   Future<void> pause() async {
@@ -92,13 +111,35 @@ class _Player extends Fake implements ja.AudioPlayer {
   }
 
   @override
-  Future<void> stop() async => playing = false;
+  Future<void> stop() async {
+    stops++;
+    playing = false;
+    processingState = ja.ProcessingState.idle;
+  }
+
   @override
-  Future<void> setVolume(double volume) async {}
+  Future<void> seek(Duration? position, {int? index}) async {
+    this.position = position ?? Duration.zero;
+  }
+
+  @override
+  Future<void> setVolume(double volume) async => volumes.add(volume);
+
+  @override
+  Future<void> setSpeed(double speed) async => speeds.add(speed);
+
+  @override
+  Future<void> setPitch(double pitch) async => pitches.add(pitch);
+
+  @override
+  Future<void> setSkipSilenceEnabled(bool enabled) async =>
+      skipSilences.add(enabled);
+
   @override
   Future<void> dispose() async {
     await _errors.close();
     await _states.close();
+    await _positions.close();
   }
 }
 
@@ -174,7 +215,14 @@ class _Database extends Fake implements MeusicDatabase {
   }
 }
 
-class _Catalog extends Fake implements YtMusicRepository {}
+class _Catalog extends Fake implements YtMusicRepository {
+  @override
+  Future<Result<BrowsePage>> radio(
+    String videoId, {
+    String? playlistId,
+    String? continuation,
+  }) async => Success(BrowsePage());
+}
 
 void main() {
   const savedAt = Duration(seconds: 3);
@@ -309,4 +357,160 @@ void main() {
       expect(db.fullWrites, 1);
     },
   );
+
+  group('Phase 1 playback controls & dual-player crossfade', () {
+    final trackA = Track(
+      id: 'track-a',
+      source: TrackSource.ytMusic,
+      title: 'First Track',
+      durationMs: 10000,
+    );
+    final trackB = Track(
+      id: 'track-b',
+      source: TrackSource.ytMusic,
+      title: 'Second Track',
+      durationMs: 10000,
+    );
+
+    test(
+      'equal-power crossfade swaps active player, ramps sin/cos gains, and stops outgoing',
+      () async {
+        final p1 = _Player()..trackDuration = const Duration(seconds: 10);
+        final p2 = _Player()..trackDuration = const Duration(seconds: 10);
+        final dualHandler = MeusicAudioHandler(
+          resolver,
+          _Database(null),
+          _Catalog(),
+          player: p1,
+          standbyPlayer: p2,
+          crossfadeStep: const Duration(milliseconds: 20),
+          clock: _Clock(),
+        );
+        addTearDown(dualHandler.dispose);
+        await dualHandler.initialize(session: _Session());
+        await dualHandler.setCrossfadeSeconds(2);
+        await dualHandler.setQueueAndPlay([trackA, trackB]);
+        expect(p1.playing, isTrue);
+        expect(p2.loads, isEmpty);
+
+        // Trigger crossfade near the end (remaining = 600ms <= 2s).
+        p1.emitTick(const Duration(milliseconds: 9400));
+        await Future<void>.delayed(const Duration(milliseconds: 140));
+        expect(dualHandler.queueState.currentEntry?.track.id, 'track-b');
+        expect(p2.loads, hasLength(1));
+        expect(p2.playing, isTrue);
+        expect(p1.playing, isTrue);
+
+        // Wait for equal-power crossfade completion.
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        expect(p1.stops, greaterThanOrEqualTo(1));
+        expect(p1.playing, isFalse);
+        expect(p2.playing, isTrue);
+        expect(p2.volumes.last, closeTo(1.0, 0.02));
+        expect(p1.volumes.last, closeTo(0.0, 0.05));
+        // Mid-ramp volumes satisfy equal-power sin/cos envelope (> 0.5 at mid).
+        final midIn = p2.volumes[p2.volumes.length ~/ 2];
+        final midOut = p1.volumes[p1.volumes.length ~/ 2];
+        expect(math.pow(midIn, 2) + math.pow(midOut, 2), closeTo(1.0, 0.25));
+      },
+    );
+
+    test(
+      'seek mid-crossfade cancels outgoing fade and restores active gain to 1.0',
+      () async {
+        final p1 = _Player()..trackDuration = const Duration(seconds: 10);
+        final p2 = _Player()..trackDuration = const Duration(seconds: 10);
+        final dualHandler = MeusicAudioHandler(
+          resolver,
+          _Database(null),
+          _Catalog(),
+          player: p1,
+          standbyPlayer: p2,
+          crossfadeStep: const Duration(milliseconds: 25),
+          clock: _Clock(),
+        );
+        addTearDown(dualHandler.dispose);
+        await dualHandler.initialize(session: _Session());
+        await dualHandler.setCrossfadeSeconds(2);
+        await dualHandler.setQueueAndPlay([trackA, trackB]);
+
+        p1.emitTick(const Duration(seconds: 9));
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(dualHandler.queueState.currentEntry?.track.id, 'track-b');
+        expect(p1.playing, isTrue);
+
+        await dualHandler.seek(const Duration(seconds: 3));
+        expect(p1.playing, isFalse);
+        expect(p2.playing, isTrue);
+        expect(p2.position, const Duration(seconds: 3));
+        expect(p2.volumes.last, closeTo(1.0, 0.01));
+      },
+    );
+
+    test('repeat-one suppresses dual-player crossfade', () async {
+      final p1 = _Player()..trackDuration = const Duration(seconds: 10);
+      final p2 = _Player()..trackDuration = const Duration(seconds: 10);
+      final dualHandler = MeusicAudioHandler(
+        resolver,
+        _Database(null),
+        _Catalog(),
+        player: p1,
+        standbyPlayer: p2,
+        crossfadeStep: const Duration(milliseconds: 20),
+        clock: _Clock(),
+      );
+      addTearDown(dualHandler.dispose);
+      await dualHandler.initialize(session: _Session());
+      await dualHandler.setCrossfadeSeconds(4);
+      await dualHandler.setRepeatMode(AudioServiceRepeatMode.one);
+      await dualHandler.setQueueAndPlay([trackA, trackB]);
+
+      p1.emitTick(const Duration(seconds: 8));
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(dualHandler.queueState.currentEntry?.track.id, 'track-a');
+      expect(p2.loads, isEmpty);
+    });
+
+    test('speed, pitch, and skip silence propagate to both players', () async {
+      final p1 = _Player();
+      final p2 = _Player();
+      final dualHandler = MeusicAudioHandler(
+        resolver,
+        _Database(null),
+        _Catalog(),
+        player: p1,
+        standbyPlayer: p2,
+        clock: _Clock(),
+      );
+      addTearDown(dualHandler.dispose);
+      await dualHandler.initialize(session: _Session());
+      await dualHandler.setSpeed(1.25);
+      await dualHandler.setPitch(0.85);
+      await dualHandler.setSkipSilence(true);
+
+      expect(p1.speeds.last, 1.25);
+      expect(p2.speeds.last, 1.25);
+      expect(p1.pitches.last, 0.85);
+      expect(p2.pitches.last, 0.85);
+      expect(p1.skipSilences.last, isTrue);
+      expect(p2.skipSilences.last, isTrue);
+    });
+
+    test(
+      'sleep timer supports up to 12 hours, fades out cleanly, and cancels safely',
+      () async {
+        await handler.play();
+        handler.setSleepTimer(const Duration(minutes: 720));
+        expect(handler.sleepTimerState.mode, SleepTimerMode.duration);
+        expect(handler.sleepTimerState.remaining!.inMinutes, greaterThanOrEqualTo(719));
+        handler.cancelSleepTimer();
+        expect(handler.sleepTimerState.mode, SleepTimerMode.inactive);
+
+        handler.setSleepTimer(const Duration(milliseconds: 240));
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+        expect(player.playing, isFalse);
+        expect(handler.sleepTimerState.mode, SleepTimerMode.inactive);
+      },
+    );
+  });
 }

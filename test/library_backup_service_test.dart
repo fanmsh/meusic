@@ -110,6 +110,12 @@ void main() {
       settings = MeusicSettings(
         themeMode: AppThemeMode.oled,
         speedDialEnabled: true,
+        skipSilence: true,
+        playbackPitch: 1.25,
+        crossfadeSeconds: 6,
+        equalizerEnabled: true,
+        equalizerPreset: 'rock',
+        equalizerBandGainsDb: const [4.5, 2.0, -1.5, 2.5, 4.0],
         roomRelayUrl: 'wss://relay.example/ws?token=relay-secret',
       );
 
@@ -150,6 +156,12 @@ void main() {
       expect(await restored.getDownloads(), isEmpty);
       expect(settings.themeMode, AppThemeMode.oled);
       expect(settings.speedDialEnabled, isTrue);
+      expect(settings.skipSilence, isTrue);
+      expect(settings.playbackPitch, 1.25);
+      expect(settings.crossfadeSeconds, 6);
+      expect(settings.equalizerEnabled, isTrue);
+      expect(settings.equalizerPreset, 'rock');
+      expect(settings.equalizerBandGainsDb, const [4.5, 2.0, -1.5, 2.5, 4.0]);
     },
   );
 

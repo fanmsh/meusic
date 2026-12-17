@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:meusic/core/utils/audio_effects.dart';
 import 'package:meusic/data/models/playlist_models.dart';
 import 'package:meusic/data/models/settings_models.dart';
 import 'package:meusic/providers/core_providers.dart';
@@ -96,6 +97,58 @@ void main() {
       ) as Map<String, Object?>;
       expect(saved['themeMode'], 'oled');
       expect(saved['playbackSpeed'], 1.75);
+    },
+  );
+
+  test(
+    'Phase 1 playback settings serialize, clamp invalid inputs, and interpolate EQ presets',
+    () {
+      final full = MeusicSettings(
+        skipSilence: true,
+        playbackPitch: 1.35,
+        crossfadeSeconds: 8,
+        equalizerEnabled: true,
+        equalizerPreset: 'bass_boost',
+        equalizerBandGainsDb: const [6.0, 4.5, 0.0, -1.0, 0.0],
+      );
+      final roundTripped = MeusicSettings.fromJson(
+        jsonDecode(jsonEncode(full.toJson())) as Map<String, Object?>,
+      );
+      expect(roundTripped.skipSilence, isTrue);
+      expect(roundTripped.playbackPitch, 1.35);
+      expect(roundTripped.crossfadeSeconds, 8);
+      expect(roundTripped.equalizerEnabled, isTrue);
+      expect(roundTripped.equalizerPreset, 'bass_boost');
+      expect(roundTripped.equalizerBandGainsDb, [6.0, 4.5, 0.0, -1.0, 0.0]);
+
+      final clamped = MeusicSettings.fromJson({
+        'playbackPitch': 5.0,
+        'crossfadeSeconds': 42,
+        'equalizerPreset': 'non_existent_preset',
+        'equalizerBandGainsDb': [50, -40, 'bad', double.nan],
+      });
+      expect(clamped.playbackPitch, 2.0);
+      expect(clamped.crossfadeSeconds, 12);
+      expect(clamped.equalizerPreset, 'flat');
+      expect(clamped.equalizerBandGainsDb, [24.0, -24.0]);
+
+      expect(
+        interpolateEqualizerPreset(
+          EqualizerPreset.bassBoost,
+          defaultEqualizerBandFrequencies,
+        ),
+        [6.0, 4.5, 0.0, -1.0, 0.0],
+      );
+      final customBands = interpolateEqualizerPreset(
+        EqualizerPreset.bassBoost,
+        const [30, 120, 4000, 16000],
+      );
+      expect(customBands.first, 6.0);
+      expect(customBands[1], closeTo(5.2, 0.25));
+      expect(customBands.last, 0.0);
+      expect(formatBandFrequency(60), '60 Hz');
+      expect(formatBandFrequency(3600), '3.6 kHz');
+      expect(formatBandFrequency(14000), '14 kHz');
     },
   );
 }

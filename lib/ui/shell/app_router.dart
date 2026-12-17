@@ -15,6 +15,7 @@ import '../screens/library/stats_screen.dart';
 import '../screens/radio/radio_screen.dart';
 import '../screens/room/me_and_u_screen.dart';
 import '../screens/search/search_screen.dart';
+import '../screens/settings/equalizer_screen.dart';
 import '../screens/settings/settings_screen.dart';
 import 'meusic_shell.dart';
 
@@ -184,6 +185,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       page('/me-and-u', const MeAndUScreen(), style: _TransitionStyle.modal),
       page('/settings', const SettingsScreen(), style: _TransitionStyle.modal),
+      page(
+        '/settings/equalizer',
+        const EqualizerScreen(),
+        style: _TransitionStyle.modal,
+      ),
     ],
     errorBuilder: (context, state) => Scaffold(
       appBar: AppBar(title: const Text('Page not found')),

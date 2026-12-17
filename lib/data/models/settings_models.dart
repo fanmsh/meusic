@@ -1,3 +1,4 @@
+import '../../core/utils/audio_effects.dart';
 import 'playlist_models.dart';
 import 'track.dart';
 
@@ -23,6 +24,12 @@ class MeusicSettings {
     this.listeningHistoryEnabled = true,
     this.loudnessNormalization = false,
     this.playbackSpeed = 1.0,
+    this.skipSilence = false,
+    this.playbackPitch = 1.0,
+    this.crossfadeSeconds = 0,
+    this.equalizerEnabled = false,
+    this.equalizerPreset = 'flat',
+    Iterable<double> equalizerBandGainsDb = const <double>[],
     this.roomRelayUrl = defaultRoomRelayUrl,
     this.hapticsEnabled = true,
     this.keepScreenOn = false,
@@ -33,7 +40,8 @@ class MeusicSettings {
     this.autoBackupInterval = BackupInterval.off,
     this.lastAutoBackupMs,
     Iterable<HomeSectionPref> homeSections = const [],
-  }) : homeSections = List.unmodifiable(homeSections);
+  }) : equalizerBandGainsDb = List.unmodifiable(equalizerBandGainsDb),
+       homeSections = List.unmodifiable(homeSections);
   final AudioQuality wifiQuality, mobileQuality;
   final AppThemeMode themeMode;
   final PlayerBackgroundStyle backgroundStyle;
@@ -52,6 +60,12 @@ class MeusicSettings {
   final BackupInterval autoBackupInterval;
   final int? lastAutoBackupMs;
   final double playbackSpeed;
+  final bool skipSilence;
+  final double playbackPitch;
+  final int crossfadeSeconds;
+  final bool equalizerEnabled;
+  final String equalizerPreset;
+  final List<double> equalizerBandGainsDb;
   final String roomRelayUrl;
   static const defaultRoomRelayUrl = 'wss://sync.limusic.app/ws';
 
@@ -64,6 +78,8 @@ class MeusicSettings {
       _ => fallback,
     };
     final speed = json['playbackSpeed'];
+    final pitch = json['playbackPitch'];
+    final crossfade = json['crossfadeSeconds'];
     final url = json['roomRelayUrl'];
     final uri = url is String ? Uri.tryParse(url) : null;
     return MeusicSettings(
@@ -106,6 +122,27 @@ class MeusicSettings {
       playbackSpeed: speed is num && speed.isFinite
           ? speed.toDouble().clamp(.5, 2)
           : 1,
+      skipSilence: flag('skipSilence', false),
+      playbackPitch: pitch is num && pitch.isFinite
+          ? pitch.toDouble().clamp(.5, 2)
+          : 1.0,
+      crossfadeSeconds: switch (crossfade) {
+        final int value => value.clamp(0, 12),
+        final num value when value.isFinite => value.round().clamp(0, 12),
+        _ => 0,
+      },
+      equalizerEnabled: flag('equalizerEnabled', false),
+      equalizerPreset: EqualizerPreset.fromId(switch (json['equalizerPreset']) {
+        final String s => s,
+        _ => null,
+      }).id,
+      equalizerBandGainsDb: switch (json['equalizerBandGainsDb']) {
+        final List<Object?> items => items
+            .whereType<num>()
+            .where((v) => v.isFinite)
+            .map((v) => v.toDouble().clamp(-24.0, 24.0).toDouble()),
+        _ => const <double>[],
+      },
       roomRelayUrl:
           uri != null &&
               (uri.scheme == 'ws' || uri.scheme == 'wss') &&
@@ -147,6 +184,12 @@ class MeusicSettings {
     'autoBackupInterval': autoBackupInterval.name,
     'lastAutoBackupMs': lastAutoBackupMs,
     'playbackSpeed': playbackSpeed,
+    'skipSilence': skipSilence,
+    'playbackPitch': playbackPitch,
+    'crossfadeSeconds': crossfadeSeconds,
+    'equalizerEnabled': equalizerEnabled,
+    'equalizerPreset': equalizerPreset,
+    'equalizerBandGainsDb': equalizerBandGainsDb,
     'roomRelayUrl': roomRelayUrl,
     'homeSections': homeSections.map((section) => section.toJson()).toList(),
   };
@@ -170,6 +213,12 @@ class MeusicSettings {
     BackupInterval? autoBackupInterval,
     Object? lastAutoBackupMs = _unchanged,
     double? playbackSpeed,
+    bool? skipSilence,
+    double? playbackPitch,
+    int? crossfadeSeconds,
+    bool? equalizerEnabled,
+    String? equalizerPreset,
+    Iterable<double>? equalizerBandGainsDb,
     String? roomRelayUrl,
     Iterable<HomeSectionPref>? homeSections,
   }) => MeusicSettings(
@@ -194,6 +243,12 @@ class MeusicSettings {
         ? this.lastAutoBackupMs
         : lastAutoBackupMs as int?,
     playbackSpeed: playbackSpeed ?? this.playbackSpeed,
+    skipSilence: skipSilence ?? this.skipSilence,
+    playbackPitch: playbackPitch ?? this.playbackPitch,
+    crossfadeSeconds: crossfadeSeconds ?? this.crossfadeSeconds,
+    equalizerEnabled: equalizerEnabled ?? this.equalizerEnabled,
+    equalizerPreset: equalizerPreset ?? this.equalizerPreset,
+    equalizerBandGainsDb: equalizerBandGainsDb ?? this.equalizerBandGainsDb,
     roomRelayUrl: roomRelayUrl ?? this.roomRelayUrl,
     homeSections: homeSections ?? this.homeSections,
   );

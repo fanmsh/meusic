@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
@@ -6,6 +7,7 @@ import 'package:audio_session/audio_session.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 import 'package:uuid/uuid.dart';
 
+import '../core/utils/audio_effects.dart';
 import '../core/utils/formatters.dart';
 import '../core/utils/result.dart';
 import '../data/db/meusic_database.dart';
@@ -29,6 +31,14 @@ typedef _Lookahead = ({
   StreamLease lease,
 });
 
+class _PlayerSlot {
+  _PlayerSlot({required this.id, required this.player, this.equalizer});
+
+  final int id;
+  final ja.AudioPlayer player;
+  final ja.AndroidEqualizer? equalizer;
+}
+
 class MeusicAudioHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
   MeusicAudioHandler(
@@ -36,25 +46,73 @@ class MeusicAudioHandler extends BaseAudioHandler
     this._db,
     this._catalog, {
     ja.AudioPlayer? player,
+    ja.AudioPlayer? standbyPlayer,
+    ja.AndroidEqualizer? activeEqualizer,
+    ja.AndroidEqualizer? standbyEqualizer,
+    this._crossfadeStep = const Duration(milliseconds: 50),
     AudioQuality Function()? quality,
     bool Function()? recordListening,
     QueueReducer? reducer,
     Stopwatch? clock,
-  }) : _player =
-           player ??
-           ja.AudioPlayer(
-             handleInterruptions: false,
-             handleAudioSessionActivation: false,
-           ),
-       _quality = quality ?? _defaultQuality,
+  }) : _quality = quality ?? _defaultQuality,
        _recordListening = recordListening ?? _yes,
        _reducer = reducer ?? const QueueReducer(),
-       _clock = (clock ?? Stopwatch())..start();
+       _clock = (clock ?? Stopwatch())..start() {
+    final primaryEq =
+        activeEqualizer ??
+        (player == null && Platform.isAndroid ? ja.AndroidEqualizer() : null);
+    _slotA = _PlayerSlot(
+      id: 0,
+      player: player ?? _buildPlayer(primaryEq),
+      equalizer: primaryEq,
+    );
+    if (standbyPlayer != null) {
+      _slotB = _PlayerSlot(
+        id: 1,
+        player: standbyPlayer,
+        equalizer: standbyEqualizer,
+      );
+    } else if (player == null) {
+      final secondaryEq =
+          standbyEqualizer ??
+          (Platform.isAndroid ? ja.AndroidEqualizer() : null);
+      _slotB = _PlayerSlot(
+        id: 1,
+        player: _buildPlayer(secondaryEq),
+        equalizer: secondaryEq,
+      );
+    } else {
+      _slotB = null;
+    }
+    _active = _slotA;
+  }
+
+  static ja.AudioPlayer _buildPlayer(ja.AndroidEqualizer? equalizer) =>
+      ja.AudioPlayer(
+        handleInterruptions: false,
+        handleAudioSessionActivation: false,
+        audioPipeline: equalizer == null
+            ? null
+            : ja.AudioPipeline(
+                androidAudioEffects: <ja.AndroidAudioEffect>[equalizer],
+              ),
+      );
 
   final StreamResolver _resolver;
   final MeusicDatabase _db;
   final YtMusicRepository _catalog;
-  final ja.AudioPlayer _player;
+  late final _PlayerSlot _slotA;
+  late final _PlayerSlot? _slotB;
+  late _PlayerSlot _active;
+  final Duration _crossfadeStep;
+  ja.AudioPlayer get _player => _active.player;
+  _PlayerSlot? get _standby {
+    final secondary = _slotB;
+    if (secondary == null) return null;
+    return identical(_active, _slotA) ? secondary : _slotA;
+  }
+
+  Iterable<_PlayerSlot> get _slots => <_PlayerSlot>[_slotA, ?_slotB];
   final AudioQuality Function() _quality;
   final bool Function() _recordListening;
   final QueueReducer _reducer;
@@ -77,10 +135,8 @@ class MeusicAudioHandler extends BaseAudioHandler
     listener.add(_queue);
   }, isBroadcast: true);
 
-  Stream<Duration> get positions => _player.createPositionStream(
-    minPeriod: const Duration(milliseconds: 200),
-    maxPeriod: const Duration(milliseconds: 200),
-  );
+  final _positions = StreamController<Duration>.broadcast();
+  Stream<Duration> get positions => _positions.stream;
   Duration get position => !_loaded ? _resumePosition : _player.position;
 
   Future<void> _tail = Future.value();
@@ -88,6 +144,8 @@ class MeusicAudioHandler extends BaseAudioHandler
   StreamLease? _lease;
   final _leases = StreamController<StreamLease?>.broadcast();
   final _sleepUpdates = StreamController<SleepTimerState>.broadcast();
+  final _equalizerUpdates =
+      StreamController<EqualizerParametersInfo>.broadcast();
   final _errors = StreamController<String>.broadcast();
   DateTime? _sleepDeadline;
   Timer? _sleepTicker;
@@ -97,8 +155,15 @@ class MeusicAudioHandler extends BaseAudioHandler
       _withCurrent(_leases, () => currentLease);
   Stream<SleepTimerState> get sleepTimerStream =>
       _withCurrent(_sleepUpdates, () => sleepTimerState);
+  Stream<EqualizerParametersInfo> get equalizerUpdates =>
+      _equalizerUpdates.stream;
   Stream<String> get errors => _errors.stream;
   double get speed => _player.speed;
+  double get pitch => _pitch;
+  bool get skipSilence => _skipSilence;
+  int get crossfadeSeconds => _crossfadeSeconds;
+  int? get androidAudioSessionId =>
+      _loaded ? _player.androidAudioSessionId : null;
   bool get loudnessNormalization => _normalization;
   Duration? get duration => _loaded ? _player.duration : null;
   SleepTimerState get sleepTimerState {
@@ -147,7 +212,17 @@ class MeusicAudioHandler extends BaseAudioHandler
       _completionQueued = false;
   bool _fading = false, _sleepAtEnd = false, _resumeAfterFocus = false;
   bool _normalization = false, _disposed = false, _desiredPlaying = false;
-  double _duck = 1, _gain = 1, _fade = 1;
+  double _duck = 1, _gain = 1, _fade = 1, _crossfadeGain = 1;
+  double _crossfadeOutGain = 1, _crossfadeOutTrackGain = 1;
+  double _speed = 1.0, _pitch = 1.0;
+  bool _skipSilence = false, _eqEnabled = false;
+  int _crossfadeSeconds = 0;
+  List<double> _eqBandGainsDb = const <double>[];
+  _PlayerSlot? _crossfadeOut;
+  Timer? _crossfadeTimer;
+  int _crossfadeGeneration = 0;
+  String? _crossfadeAttemptKey;
+  bool get _crossfading => _crossfadeOut != null || _crossfadeTimer != null;
   int _sleepGeneration = 0;
   Duration _resumePosition = Duration.zero;
   Timer? _sleepTimer, _checkpointTimer;
@@ -166,36 +241,9 @@ class MeusicAudioHandler extends BaseAudioHandler
     _subscriptions.add(
       _session!.interruptionEventStream.listen(_handleInterruption),
     );
-    _subscriptions.add(_player.playbackEventStream.listen((_) => _publish()));
-    _subscriptions.add(
-      _player.playerStateStream.listen((value) {
-        _sample();
-        _watchStarvation(value);
-        if (value.processingState == ja.ProcessingState.completed &&
-            _loaded &&
-            !_completionQueued) {
-          _completionQueued = true;
-          final instance = _playId;
-          _post(() async {
-            if (_playId == instance && _loaded) await _completeTrack();
-          });
-        }
-        _publish();
-      }),
-    );
-    _subscriptions.add(
-      _player.errorStream.listen((error) {
-        if (!_loaded) return; // Load failures are handled by setAudioSource.
-        final affected = _lease;
-        final instance = _playId;
-        _post(() async {
-          if (_loaded && _playId == instance && identical(_lease, affected)) {
-            await _onPlayerError(error);
-          }
-        });
-      }),
-    );
-    _subscriptions.add(positions.listen(_tick));
+    for (final slot in _slots) {
+      _bindSlot(slot);
+    }
     _checkpointTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (_loaded && _player.playing && !_checkpointQueued) {
         _checkpointQueued = true;
@@ -215,6 +263,60 @@ class MeusicAudioHandler extends BaseAudioHandler
       _resumePosition = Duration(milliseconds: max(0, saved.positionMs));
       _publish();
     }
+  }
+
+  void _bindSlot(_PlayerSlot slot) {
+    _subscriptions.add(
+      slot.player.playbackEventStream.listen((_) {
+        if (identical(_active, slot)) _publish();
+      }),
+    );
+    _subscriptions.add(
+      slot.player.playerStateStream.listen((value) {
+        if (!identical(_active, slot)) return;
+        _sample();
+        _watchStarvation(value);
+        if (value.processingState == ja.ProcessingState.completed &&
+            _loaded &&
+            !_completionQueued) {
+          _completionQueued = true;
+          final instance = _playId;
+          _post(() async {
+            if (_playId == instance && _loaded) await _completeTrack();
+          });
+        }
+        _publish();
+      }),
+    );
+    _subscriptions.add(
+      slot.player.errorStream.listen((error) {
+        if (identical(_crossfadeOut, slot)) {
+          final gen = _crossfadeGeneration;
+          _post(() => _finishCrossfade(gen));
+          return;
+        }
+        if (!identical(_active, slot) || !_loaded) return;
+        final affected = _lease;
+        final instance = _playId;
+        _post(() async {
+          if (_loaded && _playId == instance && identical(_lease, affected)) {
+            await _onPlayerError(error);
+          }
+        });
+      }),
+    );
+    _subscriptions.add(
+      slot.player
+          .createPositionStream(
+            minPeriod: const Duration(milliseconds: 200),
+            maxPeriod: const Duration(milliseconds: 200),
+          )
+          .listen((pos) {
+            if (!identical(_active, slot)) return;
+            _positions.add(pos);
+            _tick(pos);
+          }),
+    );
   }
 
   Future<void> _serial(Future<void> Function() command) {
@@ -329,6 +431,7 @@ class MeusicAudioHandler extends BaseAudioHandler
     return index > s.currentIndex ? _reducer.removeAt(s, index) : s;
   });
   Future<void> clearUpcoming() => _serial(() async {
+    _invalidateCrossfadePrep();
     _radioGeneration++;
     _radioAttempt = _queue.currentEntry?.entryId;
     _assign(_reducer.clearUpcoming(_queue));
@@ -350,6 +453,7 @@ class MeusicAudioHandler extends BaseAudioHandler
         if (next.currentEntry?.entryId != _queue.currentEntry?.entryId) {
           await _change(next, playNow: _desiredPlaying);
         } else {
+          _invalidateCrossfadePrep();
           _assign(next);
           _sendRoom(RoomPlaybackAction.syncQueue);
           _topUp();
@@ -363,6 +467,7 @@ class MeusicAudioHandler extends BaseAudioHandler
     Duration at = Duration.zero,
   }) async {
     _sample();
+    await _cancelCrossfade();
     _loaded = false;
     _desiredPlaying = false;
     _resumePosition = at;
@@ -415,14 +520,9 @@ class MeusicAudioHandler extends BaseAudioHandler
       _setLease(lease);
       _gain = _normalize(lease);
       _fade = 1;
+      _crossfadeGain = 1;
       await _applyVolume();
-      await _player.setAudioSource(
-        ja.AudioSource.uri(
-          lease.url,
-          headers: lease.headers.isEmpty ? null : lease.headers,
-        ),
-        initialPosition: at,
-      );
+      await _loadSourceOnSlot(_active, lease, initialPosition: at);
       _completionQueued = false;
       _resetStarvation();
       _loaded = true;
@@ -611,6 +711,7 @@ class MeusicAudioHandler extends BaseAudioHandler
   Future<void> _pause({required bool manual}) async {
     if (manual) _resumeAfterFocus = false;
     _sample();
+    await _cancelCrossfade();
     _desiredPlaying = false;
     await _player.pause();
     _publish();
@@ -623,6 +724,7 @@ class MeusicAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> seek(Duration position) => _serial(() async {
+    await _cancelCrossfade();
     final target = position < Duration.zero ? Duration.zero : position;
     _sample();
     _resumePosition = target;
@@ -696,9 +798,131 @@ class MeusicAudioHandler extends BaseAudioHandler
   @override
   Future<void> setSpeed(double speed) => _serial(() async {
     if (!speed.isFinite) return;
-    await _player.setSpeed(speed.clamp(0.5, 2.0));
+    _speed = speed.clamp(0.5, 2.0).toDouble();
+    for (final slot in _slots) {
+      await slot.player.setSpeed(_speed);
+    }
     _publish();
   });
+
+  Future<void> setPitch(double pitch) => _serial(() async {
+    if (!pitch.isFinite) return;
+    _pitch = pitch.clamp(0.5, 2.0).toDouble();
+    for (final slot in _slots) {
+      await slot.player.setPitch(_pitch);
+    }
+    _publish();
+  });
+
+  Future<void> setSkipSilence(bool enabled) => _serial(() async {
+    _skipSilence = enabled;
+    for (final slot in _slots) {
+      await slot.player.setSkipSilenceEnabled(enabled);
+    }
+  });
+
+  Future<void> setCrossfadeSeconds(int seconds) => _serial(() async {
+    _crossfadeSeconds = seconds.clamp(0, 12);
+    if (_crossfadeSeconds == 0) {
+      await _cancelCrossfade();
+    }
+  });
+
+  Future<void> setEqualizer({
+    required bool enabled,
+    required List<double> bandGainsDb,
+  }) => _serial(() async {
+    _eqEnabled = enabled;
+    _eqBandGainsDb = List<double>.unmodifiable(bandGainsDb);
+    for (final slot in _slots) {
+      await _applyEqualizerToSlot(slot);
+    }
+    if (!_disposed && _equalizerUpdates.hasListener) {
+      _equalizerUpdates.add(await readEqualizerInfo());
+    }
+  });
+
+  Future<EqualizerParametersInfo> readEqualizerInfo() async {
+    final eq = _active.equalizer;
+    if (eq != null) {
+      try {
+        final params = await eq.parameters.timeout(
+          const Duration(milliseconds: 300),
+        );
+        return EqualizerParametersInfo(
+          minDecibels: params.minDecibels,
+          maxDecibels: params.maxDecibels,
+          isHardwareAttached: true,
+          bands: <EqualizerBandInfo>[
+            for (var i = 0; i < params.bands.length; i++)
+              EqualizerBandInfo(
+                index: params.bands[i].index,
+                lowerFrequency: params.bands[i].lowerFrequency,
+                upperFrequency: params.bands[i].upperFrequency,
+                centerFrequency: params.bands[i].centerFrequency,
+                gainDb: i < _eqBandGainsDb.length
+                    ? _eqBandGainsDb[i]
+                          .clamp(params.minDecibels, params.maxDecibels)
+                          .toDouble()
+                    : 0.0,
+              ),
+          ],
+        );
+      } catch (_) {
+        // ExoPlayer creates an audio session only after loading a source.
+      }
+    }
+    return EqualizerParametersInfo.fallback(gainsDb: _eqBandGainsDb);
+  }
+
+  Future<void> _loadSourceOnSlot(
+    _PlayerSlot slot,
+    StreamLease lease, {
+    Duration initialPosition = Duration.zero,
+  }) async {
+    await slot.player.setSpeed(_speed);
+    await slot.player.setPitch(_pitch);
+    await slot.player.setSkipSilenceEnabled(_skipSilence);
+    await slot.player.setAudioSource(
+      ja.AudioSource.uri(
+        lease.url,
+        headers: lease.headers.isEmpty ? null : lease.headers,
+      ),
+      initialPosition: initialPosition,
+    );
+    unawaited(_applyEqualizerToSlot(slot));
+    if (identical(_active, slot) && !_disposed && _equalizerUpdates.hasListener) {
+      unawaited(
+        readEqualizerInfo().then<void>(
+          (info) {
+            if (!_disposed) _equalizerUpdates.add(info);
+          },
+          onError: (Object _, StackTrace _) {},
+        ),
+      );
+    }
+  }
+
+  Future<void> _applyEqualizerToSlot(_PlayerSlot slot) async {
+    final eq = slot.equalizer;
+    if (eq == null) return;
+    try {
+      await eq.setEnabled(_eqEnabled);
+      final params = await eq.parameters.timeout(
+        const Duration(milliseconds: 250),
+      );
+      for (var i = 0; i < params.bands.length; i++) {
+        final target = i < _eqBandGainsDb.length
+            ? _eqBandGainsDb[i]
+                  .clamp(params.minDecibels, params.maxDecibels)
+                  .toDouble()
+            : 0.0;
+        await params.bands[i].setGain(target);
+      }
+    } catch (_) {
+      // Android audio session not ready yet; _loadSourceOnSlot re-applies.
+    }
+  }
 
   @override
   Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) => _edit(
@@ -746,8 +970,29 @@ class MeusicAudioHandler extends BaseAudioHandler
       !_normalization || lease?.loudnessDb == null
       ? 1
       : pow(10, (-lease!.loudnessDb!.clamp(0, 24)) / 20).toDouble();
-  Future<void> _applyVolume() =>
-      _player.setVolume((_duck * _gain * _fade).clamp(0, 1));
+  Future<void> _applyVolume() async {
+    await _player.setVolume(
+      (_duck * _gain * _fade * _crossfadeGain).clamp(0, 1).toDouble(),
+    );
+    if (_crossfadeOut case final outgoing?) {
+      await outgoing.player.setVolume(
+        (_duck * _crossfadeOutTrackGain * _fade * _crossfadeOutGain)
+            .clamp(0, 1)
+            .toDouble(),
+      );
+    }
+  }
+
+  static const Duration _defaultSleepFade = Duration(seconds: 30);
+
+  Duration _sleepFadeLead(Duration duration) => duration > _defaultSleepFade
+      ? _defaultSleepFade
+      : Duration(milliseconds: max(400, duration.inMilliseconds ~/ 2));
+
+  Duration _sleepEndOfTrackLead(Duration total) =>
+      total > const Duration(seconds: 60)
+      ? _defaultSleepFade
+      : Duration(milliseconds: max(1000, total.inMilliseconds ~/ 3));
 
   void setSleepTimer(Duration duration) {
     cancelSleepTimer();
@@ -757,11 +1002,10 @@ class MeusicAudioHandler extends BaseAudioHandler
       const Duration(seconds: 1),
       (_) => _sleepUpdates.add(sleepTimerState),
     );
+    final lead = _sleepFadeLead(duration);
     _sleepTimer = Timer(
-      duration > const Duration(seconds: 4)
-          ? duration - const Duration(seconds: 4)
-          : Duration.zero,
-      _fadeToSleep,
+      duration > lead ? duration - lead : Duration.zero,
+      () => _fadeToSleep(fadeDuration: lead),
     );
   }
 
@@ -784,16 +1028,21 @@ class MeusicAudioHandler extends BaseAudioHandler
     }
   }
 
-  void _fadeToSleep() {
+  void _fadeToSleep({Duration fadeDuration = _defaultSleepFade}) {
     if (_fading || _disposed) return;
     _fading = true;
     final generation = _sleepGeneration;
+    _invalidateCrossfadePrep();
+    const steps = 60;
+    final stepDelay = Duration(
+      milliseconds: max(10, fadeDuration.inMilliseconds ~/ steps),
+    );
     unawaited(() async {
-      for (var tick = 9; tick >= 0; tick--) {
+      for (var tick = steps - 1; tick >= 0; tick--) {
         if (generation != _sleepGeneration || _disposed) return;
-        _fade = tick / 10;
+        _fade = tick / steps;
         _post(_applyVolume);
-        await Future<void>.delayed(const Duration(milliseconds: 400));
+        await Future<void>.delayed(stepDelay);
       }
       if (generation == _sleepGeneration && !_disposed) {
         _post(() async {
@@ -815,13 +1064,263 @@ class MeusicAudioHandler extends BaseAudioHandler
             : Duration(milliseconds: _queue.currentEntry!.track.durationMs!));
     if (total != null) {
       final remaining = total - at;
-      if (_sleepAtEnd && remaining <= const Duration(seconds: 4)) {
-        _fadeToSleep();
+      if (_sleepAtEnd) {
+        final lead = _sleepEndOfTrackLead(total);
+        if (remaining <= lead) _fadeToSleep(fadeDuration: lead);
       }
+      final lookaheadWindow = Duration(seconds: max(15, _crossfadeSeconds + 8));
       if (at.inMilliseconds * 2 >= total.inMilliseconds ||
-          remaining <= const Duration(seconds: 15)) {
+          remaining <= lookaheadWindow) {
         _preResolve();
       }
+      _maybeCrossfade(total: total, remaining: remaining);
+    }
+  }
+
+  void _invalidateCrossfadePrep() {
+    if (!_crossfading) {
+      _crossfadeGeneration++;
+      _crossfadeAttemptKey = null;
+    }
+  }
+
+  QueueEntry? _nextAutoEntry() {
+    if (_queue.repeatMode == RepeatMode.one) return null;
+    final next = _reducer.next(_queue, automatic: true);
+    if (identical(next, _queue)) return null;
+    if (next.currentEntry?.entryId == _queue.currentEntry?.entryId) {
+      return null;
+    }
+    return next.currentEntry;
+  }
+
+  void _maybeCrossfade({required Duration total, required Duration remaining}) {
+    if (_crossfadeSeconds <= 0 ||
+        _standby == null ||
+        _crossfading ||
+        _sleepAtEnd ||
+        _fading ||
+        _completionQueued ||
+        !_desiredPlaying ||
+        _queue.repeatMode == RepeatMode.one ||
+        (_room != null && !_room!.isHost && _room!.state.roomId.isNotEmpty) ||
+        total < const Duration(seconds: 4)) {
+      return;
+    }
+    final maxAllowedMs = max(1000, total.inMilliseconds ~/ 2);
+    final targetFadeMs = min(_crossfadeSeconds * 1000, maxAllowedMs);
+    if (remaining > Duration(milliseconds: targetFadeMs) ||
+        remaining <= const Duration(milliseconds: 250)) {
+      return;
+    }
+    final current = _queue.currentEntry;
+    final upcoming = _nextAutoEntry();
+    if (current == null || upcoming == null) return;
+    final key = '${current.entryId}->${upcoming.entryId}';
+    if (_crossfadeAttemptKey == key) return;
+    _crossfadeAttemptKey = key;
+    final effectiveFade = Duration(
+      milliseconds: min(targetFadeMs, remaining.inMilliseconds),
+    );
+    _scheduleCrossfade(
+      sourceEntry: current,
+      targetEntry: upcoming,
+      fadeDuration: effectiveFade,
+    );
+  }
+
+  void _scheduleCrossfade({
+    required QueueEntry sourceEntry,
+    required QueueEntry targetEntry,
+    required Duration fadeDuration,
+  }) {
+    final generation = _crossfadeGeneration;
+    final sourcePlayId = _playId;
+    final quality = _quality();
+    final ahead = _lookahead;
+
+    Future<StreamLease?> resolveNext() async {
+      if (ahead != null &&
+          ahead.entryId == targetEntry.entryId &&
+          ahead.quality == quality &&
+          !_expired(ahead.lease, grace: const Duration(seconds: 30))) {
+        return ahead.lease;
+      }
+      final result = await _resolver.resolve(
+        targetEntry.track,
+        quality: quality,
+      );
+      return result.fold((value) => value, (_) => null);
+    }
+
+    unawaited(
+      resolveNext().then<void>((lease) {
+        if (lease == null ||
+            generation != _crossfadeGeneration ||
+            _disposed ||
+            _playId != sourcePlayId) {
+          return;
+        }
+        _post(() async {
+          if (generation != _crossfadeGeneration ||
+              _disposed ||
+              _playId != sourcePlayId ||
+              !_loaded ||
+              !_desiredPlaying ||
+              !_player.playing ||
+              _crossfading ||
+              _sleepAtEnd ||
+              _fading ||
+              _completionQueued ||
+              _queue.currentEntry?.entryId != sourceEntry.entryId ||
+              _nextAutoEntry()?.entryId != targetEntry.entryId) {
+            return;
+          }
+          final incoming = _standby;
+          if (incoming == null) return;
+          final outgoing = _active;
+          final outgoingGain = _gain;
+
+          try {
+            await incoming.player.setVolume(0);
+            await _loadSourceOnSlot(incoming, lease);
+            if (generation != _crossfadeGeneration ||
+                _disposed ||
+                !_loaded ||
+                !_desiredPlaying ||
+                _queue.currentEntry?.entryId != sourceEntry.entryId) {
+              try {
+                await incoming.player.stop();
+              } catch (_) {}
+              return;
+            }
+            if (await _session?.setActive(true) == false) {
+              try {
+                await incoming.player.stop();
+              } catch (_) {}
+              return;
+            }
+            unawaited(
+              incoming.player.play().then<void>(
+                (_) {},
+                onError: (Object _, StackTrace _) {},
+              ),
+            );
+          } catch (_) {
+            try {
+              await incoming.player.stop();
+            } catch (_) {}
+            return;
+          }
+
+          _sample();
+          final nextQueue = _reducer.next(_queue, automatic: true);
+          _crossfadeOut = outgoing;
+          _crossfadeOutTrackGain = outgoingGain;
+          _crossfadeOutGain = 1.0;
+          _crossfadeGain = 0.0;
+          _active = incoming;
+          _playId = const Uuid().v4();
+          _startedAt = DateTime.now();
+          _heard = 0;
+          _counted = false;
+          _wasAudible = false;
+          _completionQueued = false;
+          _recovered = false;
+          _radioAttempt = null;
+          _radioGeneration++;
+          _resetStarvation(newPlay: true);
+          _resumePosition = Duration.zero;
+          _lookahead = null;
+          _lookaheadAttempt = null;
+          _setLease(lease);
+          _gain = _normalize(lease);
+          _assign(nextQueue);
+          await _applyVolume();
+          unawaited(_checkpoint());
+          _sendRoom(RoomPlaybackAction.changeTrack);
+          _topUp();
+
+          final remainingNow = outgoing.player.duration == null
+              ? fadeDuration
+              : outgoing.player.duration! - outgoing.player.position;
+          final ramp =
+              remainingNow > const Duration(milliseconds: 250) &&
+                  remainingNow < fadeDuration
+              ? remainingNow
+              : fadeDuration;
+          final totalSteps = max(
+            1,
+            (ramp.inMilliseconds / _crossfadeStep.inMilliseconds).round(),
+          );
+          var step = 0;
+          _crossfadeTimer = Timer.periodic(_crossfadeStep, (timer) {
+            if (generation != _crossfadeGeneration || _disposed) {
+              timer.cancel();
+              return;
+            }
+            final currentStep = ++step;
+            final t = (currentStep / totalSteps).clamp(0.0, 1.0);
+            final angle = t * (pi / 2);
+            final inGain = sin(angle);
+            final outGain = cos(angle);
+            _post(() async {
+              if (generation != _crossfadeGeneration || _disposed) return;
+              _crossfadeGain = inGain;
+              _crossfadeOutGain = outGain;
+              await _applyVolume();
+              if (currentStep >= totalSteps) {
+                await _finishCrossfade(generation);
+              }
+            });
+            if (currentStep >= totalSteps) {
+              timer.cancel();
+            }
+          });
+        });
+      }),
+    );
+  }
+
+  Future<void> _finishCrossfade(int generation) async {
+    if (generation != _crossfadeGeneration ||
+        _disposed ||
+        _crossfadeOut == null) {
+      return;
+    }
+    _crossfadeAttemptKey = null;
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    final outgoing = _crossfadeOut;
+    _crossfadeOut = null;
+    _crossfadeGain = 1.0;
+    _crossfadeOutGain = 1.0;
+    _crossfadeOutTrackGain = 1.0;
+    await _applyVolume();
+    if (outgoing != null) {
+      try {
+        await outgoing.player.stop();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _cancelCrossfade() async {
+    _crossfadeGeneration++;
+    _crossfadeAttemptKey = null;
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    final outgoing = _crossfadeOut;
+    _crossfadeOut = null;
+    _crossfadeGain = 1.0;
+    _crossfadeOutGain = 1.0;
+    _crossfadeOutTrackGain = 1.0;
+    if (outgoing != null) {
+      try {
+        await outgoing.player.stop();
+      } catch (_) {}
+    }
+    if (!_disposed && _loaded) {
+      await _applyVolume();
     }
   }
 
@@ -1061,6 +1560,10 @@ class MeusicAudioHandler extends BaseAudioHandler
 
   Future<void> dispose() async {
     cancelSleepTimer();
+    _crossfadeGeneration++;
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    _crossfadeOut = null;
     _checkpointTimer?.cancel();
     await _roomSub?.cancel();
     for (final listener in _roomListeners) {
@@ -1071,11 +1574,15 @@ class MeusicAudioHandler extends BaseAudioHandler
     }
     await _serial(_checkpoint);
     _disposed = true;
-    await _player.dispose();
+    for (final slot in _slots) {
+      await slot.player.dispose();
+    }
     await Future.wait([
       _queueUpdates.close(),
+      _positions.close(),
       _leases.close(),
       _sleepUpdates.close(),
+      _equalizerUpdates.close(),
       _errors.close(),
     ]);
   }

@@ -1,10 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 
 import '../../../core/constants/meusic_assets.dart';
+import '../../../core/utils/audio_effects.dart';
 import '../../../data/auth/google_auth_service.dart';
 import '../../../data/backup/library_backup_service.dart';
 import '../../../data/models/playlist_models.dart';
@@ -186,6 +188,23 @@ class SettingsScreen extends ConsumerWidget {
           ),
         ]),
         _Group('Audio & Playback', [
+          ListTile(
+            title: const Text('Equalizer'),
+            subtitle: Text(
+              settings.equalizerEnabled
+                  ? EqualizerPreset.fromId(settings.equalizerPreset).label
+                  : 'Off',
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => context.push('/settings/equalizer'),
+          ),
+          _Choice('Crossfade', settings.crossfadeSeconds, {
+            for (final sec in const [0, 2, 4, 6, 8, 10, 12])
+              sec: sec == 0 ? 'Off' : '${sec}s',
+            settings.crossfadeSeconds: settings.crossfadeSeconds == 0
+                ? 'Off'
+                : '${settings.crossfadeSeconds}s',
+          }, (value) => edit((s) => s.copyWith(crossfadeSeconds: value))),
           _Choice(
             'Wi-Fi Quality',
             settings.wifiQuality,
@@ -205,6 +224,11 @@ class SettingsScreen extends ConsumerWidget {
                 edit((s) => s.copyWith(autoplayEnabled: value)),
           ),
           SwitchListTile(
+            title: const Text('Skip Silence'),
+            value: settings.skipSilence,
+            onChanged: (value) => edit((s) => s.copyWith(skipSilence: value)),
+          ),
+          SwitchListTile(
             title: const Text('Loudness Normalization'),
             value: settings.loudnessNormalization,
             onChanged: (value) =>
@@ -215,6 +239,11 @@ class SettingsScreen extends ConsumerWidget {
               rate: '${rate}x',
             settings.playbackSpeed: '${settings.playbackSpeed}x',
           }, (value) => edit((s) => s.copyWith(playbackSpeed: value))),
+          _Choice('Playback Pitch', settings.playbackPitch, {
+            for (final rate in const [.5, .75, .9, 1.0, 1.1, 1.25, 1.5, 2.0])
+              rate: '${rate}x',
+            settings.playbackPitch: '${settings.playbackPitch}x',
+          }, (value) => edit((s) => s.copyWith(playbackPitch: value))),
           SwitchListTile(
             title: const Text('Listening History'),
             value: settings.listeningHistoryEnabled,

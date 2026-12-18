@@ -15,13 +15,18 @@ typedef RoomCommand = ({RoomPlaybackAction action, MeAndURoomState state});
 
 class MeAndUService {
   MeAndUService({
-    Uri? relayUrl,
+    this.relayUrl,
     WebSocketChannel Function(Uri)? connect,
     DateTime Function()? now,
-  }) : relayUrl = relayUrl ?? Uri.parse('wss://sync.limusic.app/ws'),
-       _connect = connect ?? WebSocketChannel.connect,
+  }) : _connect = connect ?? WebSocketChannel.connect,
        _now = now ?? DateTime.now;
-  final Uri relayUrl;
+  final Uri? relayUrl;
+  bool get hasRelayUrl {
+    final url = relayUrl;
+    return url != null &&
+        const {'ws', 'wss'}.contains(url.scheme) &&
+        url.host.isNotEmpty;
+  }
   final WebSocketChannel Function(Uri) _connect;
   final DateTime Function() _now;
   final _updates = StreamController<MeAndURoomState>.broadcast();
@@ -89,11 +94,15 @@ class MeAndUService {
     if (_disposed) return;
     final epoch = ++_epoch;
     try {
-      if (!const {'ws', 'wss'}.contains(relayUrl.scheme) ||
-          relayUrl.host.isEmpty) {
-        throw const FormatException('Expected a WebSocket URL.');
+      final url = relayUrl;
+      if (url == null ||
+          !const {'ws', 'wss'}.contains(url.scheme) ||
+          url.host.isEmpty) {
+        throw const FormatException(
+          'Configure a Me & U relay WebSocket URL in Settings first.',
+        );
       }
-      final socket = _connect(relayUrl);
+      final socket = _connect(url);
       _socket = socket;
       _subscription = socket.stream.listen(
         (event) {

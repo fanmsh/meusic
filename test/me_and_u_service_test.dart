@@ -128,4 +128,22 @@ void main() {
     await service.leave();
     expect(await read(), {'type': 'leave_room'});
   });
+
+  test(
+    'service without relayUrl stays unconfigured and does not connect',
+    () async {
+      var connectCalls = 0;
+      final service = MeAndUService(
+        connect: (_) {
+          connectCalls++;
+          throw StateError('connect should not be called');
+        },
+      );
+      addTearDown(service.dispose);
+      expect(service.hasRelayUrl, isFalse);
+      await service.create('Host');
+      expect(connectCalls, 0);
+      expect(service.state.syncStatus, RoomSyncStatus.unavailable);
+    },
+  );
 }

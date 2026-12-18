@@ -74,6 +74,7 @@ class _NoSearchHistoryWrites extends LibraryActions {
 }
 
 class _Room extends MeAndUService {
+  _Room() : super(relayUrl: Uri.parse('wss://relay.example/ws'));
   final _states = StreamController<MeAndURoomState>.broadcast();
   final _pending = StreamController<List<RoomParticipant>>.broadcast();
   MeAndURoomState snapshot = MeAndURoomState(roomId: '', hostId: '');
@@ -1131,6 +1132,79 @@ void main() {
     expect(find.text('Play Next'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Me & U requires configuring a relay URL and links to Settings',
+    (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            settingsProvider.overrideWith(_QuietSettings.new),
+            queueStateProvider.overrideWith(
+              (ref) => Stream.value(QueueState()),
+            ),
+            playbackErrorsProvider.overrideWith((ref) => const Stream.empty()),
+            homeProvider.overrideWith((ref, token) async => BrowsePage()),
+            onRepeatTracksProvider.overrideWith((ref) async => const []),
+            rediscoverTracksProvider.overrideWith((ref) async => const []),
+            downloadStorageProvider.overrideWith((ref) async => 1024),
+          ],
+          child: const MeusicApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Me & U'));
+      await tester.pumpAndSettle();
+      expect(find.text('Relay Server Required'), findsOneWidget);
+      final vertical = find
+          .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          )
+          .last;
+      await tester.scrollUntilVisible(
+        find.text('Create Private Room'),
+        200,
+        scrollable: vertical,
+      );
+      await Scrollable.ensureVisible(
+        tester.element(find.text('Create Private Room')),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
+      final create = find.widgetWithText(FilledButton, 'Create Private Room');
+      expect(tester.widget<FilledButton>(create).onPressed, isNull);
+
+      await tester.scrollUntilVisible(
+        find.text('Open Settings'),
+        -200,
+        scrollable: vertical,
+      );
+      await Scrollable.ensureVisible(
+        tester.element(find.text('Open Settings')),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Settings'));
+      await tester.pumpAndSettle();
+      final relayRow = find.text('Relay WebSocket URL');
+      await tester.scrollUntilVisible(
+        relayRow,
+        200,
+        scrollable: find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .last,
+      );
+      await Scrollable.ensureVisible(tester.element(relayRow), alignment: 0.5);
+      await tester.pumpAndSettle();
+      expect(relayRow, findsOneWidget);
+      expect(find.text('Not configured'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _FixtureFavorites extends LibraryController {

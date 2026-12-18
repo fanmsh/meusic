@@ -33,6 +33,7 @@ void main() {
       'themeMode': 'unknown',
     });
     expect(defaults.playbackSpeed, 1);
+    expect(defaults.roomRelayUrl, '');
     expect(defaults.roomRelayUrl, MeusicSettings.defaultRoomRelayUrl);
     expect(defaults.themeMode, AppThemeMode.system);
     expect(defaults.hapticsEnabled, isTrue);
@@ -81,6 +82,8 @@ void main() {
       );
       addTearDown(container.dispose);
       expect(container.read(settingsProvider).themeMode, AppThemeMode.system);
+      expect(MeusicSettings.defaultRoomRelayUrl, '');
+      expect(container.read(roomRelayUrlProvider), isNull);
       final controller = container.read(settingsProvider.notifier);
       controller.update((s) => s.copyWith(playbackSpeed: 1.75));
       pending.complete(prefs);

@@ -6,9 +6,17 @@ import '../data/models/room_models.dart';
 import '../data/room/me_and_u_service.dart';
 import 'core_providers.dart';
 
-final roomRelayUrlProvider = Provider<Uri>(
-  (ref) => Uri.parse(ref.watch(settingsProvider.select((s) => s.roomRelayUrl))),
-);
+final roomRelayUrlProvider = Provider<Uri?>((ref) {
+  final raw = ref.watch(settingsProvider.select((s) => s.roomRelayUrl)).trim();
+  if (raw.isEmpty) return null;
+  final uri = Uri.tryParse(raw);
+  if (uri == null ||
+      !const {'ws', 'wss'}.contains(uri.scheme) ||
+      uri.host.isEmpty) {
+    return null;
+  }
+  return uri;
+});
 final meAndUServiceProvider = Provider<MeAndUService>((ref) {
   final service = MeAndUService(relayUrl: ref.watch(roomRelayUrlProvider));
   ref.onDispose(() => unawaited(service.dispose()));

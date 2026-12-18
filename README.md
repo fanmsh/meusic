@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026--36)-FA243C?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+">
     <img src="https://img.shields.io/badge/Flutter-%3E%3D3.50-02569B?style=for-the-badge&logo=flutter&logoColor=white" alt="Flutter 3.50+">
     <img src="https://img.shields.io/badge/Dart-%5E3.14-0175C2?style=for-the-badge&logo=dart&logoColor=white" alt="Dart 3.14">
-    <img src="https://img.shields.io/badge/Tests-132%20passing-2EA44F?style=for-the-badge" alt="132 Tests Passing">
+    <img src="https://img.shields.io/badge/Tests-134%20passing-2EA44F?style=for-the-badge" alt="134 Tests Passing">
     <img src="https://img.shields.io/badge/Target-Android%20Phone-1C1C22?style=for-the-badge" alt="Android Phone">
   </p>
 
@@ -19,7 +19,8 @@
     <a href="#playback-engine">Playback Engine</a> •
     <a href="#architecture">Architecture</a> •
     <a href="#getting-started">Getting Started</a> •
-    <a href="#privacy--security">Privacy &amp; Security</a>
+    <a href="#privacy--security">Privacy &amp; Security</a> •
+    <a href="#special-thanks">Special Thanks</a>
   </p>
 
   <br>
@@ -37,7 +38,7 @@
 | **Synced Lyrics** | Word-by-word and line-by-line synced lyrics via **LRCLIB**, **InnerTube**, **TTML**, and **LRC** parsers with RTL layout support, manual offset controls, and duet prefix cleanup. |
 | **YouTube Music Sign-In** | In-app WebView authentication (`YtMusicLoginActivity`) with Android Keystore-encrypted session storage, `SAPISIDHASH` InnerTube request signing, **Brand Account / Switch Channel** support, and direct link resolution — no Google Cloud OAuth project required. |
 | **Library, Offline & Local Audio** | Favorites, custom playlists, offline downloads, Android MediaStore local music scanning (`LocalAudioPlugin`), listening stats, and versioned local JSON backup & restore (manual or daily/weekly automatic snapshots). |
-| **Me & U Listening Rooms** | Shared real-time listening rooms over WebSockets with host controls, guest join approvals, queue synchronization, and playback drift correction. |
+| **Me & U Listening Rooms** | Shared real-time listening rooms over WebSockets (via your own configurable WebSocket relay) with host controls, guest join approvals, queue synchronization, and playback drift correction. |
 
 ---
 
@@ -74,7 +75,7 @@ android/app/src/main/kotlin/com/meusic/app/
   YtMusicLoginActivity.kt# In-app WebView sign-in & cookie/account capture
   EncryptedSessionStore.kt
   BrowserSession.kt
-test/                    # 132 unit & widget tests covering engine, parser, UI, and backups
+test/                    # 134 unit & widget tests covering engine, parser, UI, and backups
 ```
 
 ---
@@ -105,3 +106,12 @@ flutter build apk --debug
 - **Clean Sign-Out**: Signing out clears persisted session state and purges Google authentication cookies (`BrowserSession`).
 - **Anonymous Background Metadata**: Background lyrics queries (`YouTubeMusicLyricsProvider` / `LRCLIB`) strip authentication cookies and authorization headers.
 - **Secret-Free Backups**: JSON library exports and restores allowlist user preferences cleanly while omitting session secrets and expiring media URLs.
+
+---
+
+## Special Thanks
+
+Meusic is built independently in Flutter, with appreciation for the open-source projects that inspired parts of its design and feature set:
+
+- **[BitChord](https://github.com/kushagrasinghx/BitChord)** — Inspiration for the Apple Music-inspired mobile UX, Android WebView YouTube Music sign-in approach, and playback feature ideas.
+- **[Limusic](https://github.com/SimoHypers/limusic)** — Inspiration for synchronized shared listening rooms (**Me & U**) and multi-provider synced lyrics workflows.

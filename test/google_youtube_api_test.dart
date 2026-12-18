@@ -98,7 +98,7 @@ JsonMap _accountMenuPayload({
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('normalizeDataSyncId extracts delegated segment like BitChord', () {
+  test('normalizeDataSyncId extracts delegated channel segment', () {
     expect(normalizeDataSyncId(null), isNull);
     expect(normalizeDataSyncId('   '), isNull);
     expect(normalizeDataSyncId('plain-id'), 'plain-id');

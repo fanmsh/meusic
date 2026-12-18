@@ -73,7 +73,7 @@ abstract final class InnerTubeClients {
   static const youtubeOrigin = 'https://www.youtube.com';
   static const musicApi = '$musicOrigin/youtubei/v1/';
 
-  // BitChord uses Chrome for catalog calls, including its Android Music lyric browse.
+  // Desktop Chrome user-agent for web catalog calls and anonymous lyric browse.
   static const browserUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
       'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
@@ -209,7 +209,7 @@ abstract final class InnerTubeClients {
     iosMusic,
   ];
 
-  /// BitChord's fallback for signed CDN URLs without extractor-supplied headers.
+  /// Fallback headers for signed CDN URLs when the extractor supplies none.
   /// Returns no headers for unrelated hosts. Native profiles carry only a UA.
   static Map<String, String> cdnHeaders(Uri url, {String countryCode = 'US'}) {
     final host = url.host.toLowerCase();

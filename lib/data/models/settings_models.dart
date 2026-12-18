@@ -67,7 +67,7 @@ class MeusicSettings {
   final String equalizerPreset;
   final List<double> equalizerBandGainsDb;
   final String roomRelayUrl;
-  static const defaultRoomRelayUrl = 'wss://sync.limusic.app/ws';
+  static const defaultRoomRelayUrl = '';
 
   factory MeusicSettings.fromJson(JsonMap json) {
     T option<T extends Enum>(String key, List<T> values, T fallback) =>

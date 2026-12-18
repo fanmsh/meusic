@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -46,6 +47,11 @@ class _MeAndUScreenState extends ConsumerState<MeAndUScreen> {
   }
 
   Future<void> _start({required bool create}) async {
+    final service = ref.read(meAndUServiceProvider);
+    if (!service.hasRelayUrl) {
+      notice(context, 'Set a Relay WebSocket URL in Settings first.');
+      return;
+    }
     final name = _name.text.trim();
     final code = _code.text.trim();
     if (name.isEmpty) {
@@ -58,7 +64,6 @@ class _MeAndUScreenState extends ConsumerState<MeAndUScreen> {
     }
     FocusScope.of(context).unfocus();
     setState(() => _starting = true);
-    final service = ref.read(meAndUServiceProvider);
     final preferences = ref.read(sharedPreferencesProvider.future);
     try {
       await reportAction(context, () async {
@@ -92,6 +97,7 @@ class _MeAndUScreenState extends ConsumerState<MeAndUScreen> {
     final requests = ref.watch(roomPendingJoinsProvider).value ?? [];
     final current = ref.watch(currentTrackProvider);
     final connected = room.roomId.isNotEmpty;
+    final hasRelay = service.hasRelayUrl;
     final pending =
         room.syncStatus == RoomSyncStatus.connecting ||
         room.syncStatus == RoomSyncStatus.waitingForApproval;
@@ -139,15 +145,31 @@ class _MeAndUScreenState extends ConsumerState<MeAndUScreen> {
           title: Text(status),
         ),
         if (!connected) ...[
+          if (!hasRelay)
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.dns_outlined),
+                title: const Text('Relay Server Required'),
+                subtitle: const Text(
+                  'Configure your own WebSocket relay URL in Settings to create or join a Me & U room.',
+                ),
+                trailing: TextButton(
+                  onPressed: () => context.push('/settings'),
+                  child: const Text('Open Settings'),
+                ),
+              ),
+            ),
           TextField(
             controller: _name,
             maxLength: 32,
             textCapitalization: TextCapitalization.words,
-            enabled: !pending && !_starting,
+            enabled: hasRelay && !pending && !_starting,
             decoration: const InputDecoration(labelText: 'Display name'),
           ),
           FilledButton.icon(
-            onPressed: pending || _starting ? null : () => _start(create: true),
+            onPressed: !hasRelay || pending || _starting
+                ? null
+                : () => _start(create: true),
             icon: const Icon(Icons.group_add_outlined),
             label: const Text('Create Private Room'),
           ),
@@ -156,12 +178,12 @@ class _MeAndUScreenState extends ConsumerState<MeAndUScreen> {
             controller: _code,
             maxLength: 24,
             textCapitalization: TextCapitalization.characters,
-            enabled: !pending && !_starting,
+            enabled: hasRelay && !pending && !_starting,
             decoration: const InputDecoration(labelText: 'Room code'),
             onSubmitted: (_) => _start(create: false),
           ),
           FilledButton.tonal(
-            onPressed: pending || _starting
+            onPressed: !hasRelay || pending || _starting
                 ? null
                 : () => _start(create: false),
             child: const Text('Join with Room Code'),

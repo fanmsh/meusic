@@ -380,8 +380,12 @@ class SettingsScreen extends ConsumerWidget {
         ]),
         _Group('Me & U', [
           ListTile(
-            title: const Text('Custom Relay WebSocket URL'),
-            subtitle: Text(settings.roomRelayUrl),
+            title: const Text('Relay WebSocket URL'),
+            subtitle: Text(
+              settings.roomRelayUrl.isEmpty
+                  ? 'Not configured'
+                  : settings.roomRelayUrl,
+            ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () async {
               final relay = await showDialog<String>(
@@ -480,6 +484,10 @@ class _RelayEditorState extends State<_RelayEditor> {
   String? _error;
   void _save() {
     final value = _input.text.trim();
+    if (value.isEmpty) {
+      Navigator.pop(context, '');
+      return;
+    }
     final uri = Uri.tryParse(value);
     if (uri == null ||
         uri.host.isEmpty ||
@@ -500,22 +508,23 @@ class _RelayEditorState extends State<_RelayEditor> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Custom Relay WebSocket URL'),
+    title: const Text('Relay WebSocket URL'),
     content: TextField(
       controller: _input,
       keyboardType: TextInputType.url,
       onSubmitted: (_) => _save(),
       decoration: InputDecoration(
         errorText: _error,
-        hintText: MeusicSettings.defaultRoomRelayUrl,
+        hintText: 'wss://your-relay.example.com/ws',
       ),
     ),
     actions: [
-      TextButton(
-        onPressed: () =>
-            Navigator.pop(context, MeusicSettings.defaultRoomRelayUrl),
-        child: const Text('Reset to Default'),
-      ),
+      if (widget.current.isNotEmpty)
+        TextButton(
+          onPressed: () =>
+              Navigator.pop(context, MeusicSettings.defaultRoomRelayUrl),
+          child: const Text('Clear'),
+        ),
       TextButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancel'),
